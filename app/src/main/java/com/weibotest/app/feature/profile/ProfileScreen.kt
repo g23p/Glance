@@ -1,7 +1,10 @@
 package com.weibotest.app.feature.profile
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,22 +47,31 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.weibotest.app.core.data.DISK_CACHE_LIMIT_OPTIONS_MB
 import com.weibotest.app.core.data.ThemeConfig
 import com.weibotest.app.core.data.ThemeMode
 import com.weibotest.app.core.data.VideoOpenMode
+import com.weibotest.app.core.data.formatCacheLimitShortLabel
+import com.weibotest.app.core.data.formatCacheSizeBytes
+import kotlinx.coroutines.launch
 import com.weibotest.app.core.model.WeiboArticleCard
 import com.weibotest.app.core.model.WeiboImage
 import com.weibotest.app.core.model.WeiboPost
@@ -90,6 +102,9 @@ fun ProfileScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onVideoOpenModeChange: (VideoOpenMode) -> Unit = {},
+    onDiskCacheLimitChange: suspend (Int) -> Unit = {},
+    onMeasureCacheBytes: suspend () -> Long = { 0L },
+    onClearCache: suspend () -> Unit = {},
     onSwitchAccountOrLogin: () -> Unit,
     onLogout: () -> Unit,
 ) {
@@ -363,6 +378,9 @@ fun ProfileScreen(
             onThemeModeChange = onThemeModeChange,
             onDynamicColorChange = onDynamicColorChange,
             onVideoOpenModeChange = onVideoOpenModeChange,
+            onDiskCacheLimitChange = onDiskCacheLimitChange,
+            onMeasureCacheBytes = onMeasureCacheBytes,
+            onClearCache = onClearCache,
             onSwitchAccountOrLogin = {
                 showSettings = false
                 onSwitchAccountOrLogin()
@@ -422,14 +440,27 @@ private fun SettingsBottomSheet(
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onVideoOpenModeChange: (VideoOpenMode) -> Unit,
+    onDiskCacheLimitChange: suspend (Int) -> Unit,
+    onMeasureCacheBytes: suspend () -> Long,
+    onClearCache: suspend () -> Unit,
     onSwitchAccountOrLogin: () -> Unit,
     onLogout: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var usedCacheBytes by remember { mutableLongStateOf(0L) }
+    var isUpdatingCache by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        usedCacheBytes = onMeasureCacheBytes()
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -503,6 +534,75 @@ private fun SettingsBottomSheet(
                             shape = SegmentedButtonDefaults.itemShape(index = index, count = videoModes.size),
                         ) {
                             Text(label)
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "缓存大小上限",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "已用 ${formatCacheSizeBytes(usedCacheBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            enabled = !isUpdatingCache,
+                            onClick = {
+                                scope.launch {
+                                    isUpdatingCache = true
+                                    try {
+                                        onClearCache()
+                                        usedCacheBytes = onMeasureCacheBytes()
+                                        Toast.makeText(context, "已清理缓存", Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        isUpdatingCache = false
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("清理")
+                        }
+                    }
+                }
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    DISK_CACHE_LIMIT_OPTIONS_MB.forEachIndexed { index, optionMb ->
+                        SegmentedButton(
+                            selected = themeConfig.diskCacheLimitMb == optionMb,
+                            enabled = !isUpdatingCache,
+                            onClick = {
+                                if (themeConfig.diskCacheLimitMb != optionMb) {
+                                    scope.launch {
+                                        isUpdatingCache = true
+                                        try {
+                                            onDiskCacheLimitChange(optionMb)
+                                            usedCacheBytes = onMeasureCacheBytes()
+                                        } finally {
+                                            isUpdatingCache = false
+                                        }
+                                    }
+                                }
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = DISK_CACHE_LIMIT_OPTIONS_MB.size,
+                            ),
+                        ) {
+                            Text(formatCacheLimitShortLabel(optionMb))
                         }
                     }
                 }

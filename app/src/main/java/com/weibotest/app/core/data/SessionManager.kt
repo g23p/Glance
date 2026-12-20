@@ -59,18 +59,19 @@ class SessionManager(
         val uid = prefs[keyUid].orEmpty()
         val screenName = prefs[keyScreenName].orEmpty()
         val avatarUrl = prefs[keyAvatarUrl].orEmpty()
-        val isDemo = prefs[keyDemoMode] ?: false
+        val hadDemoFlag = prefs[keyDemoMode] ?: false
 
-        _state.value = when {
-            cookieStore.hasValidSubCookie() && uid.isNotBlank() -> {
-                SessionState.LoggedIn(
-                    uid = uid,
-                    screenName = screenName.ifBlank { "微博用户" },
-                    avatarUrl = avatarUrl,
-                )
+        _state.value = if (cookieStore.hasValidSubCookie() && uid.isNotBlank()) {
+            SessionState.LoggedIn(
+                uid = uid,
+                screenName = screenName.ifBlank { "微博用户" },
+                avatarUrl = avatarUrl,
+            )
+        } else {
+            if (hadDemoFlag) {
+                context.sessionPrefsDataStore.edit { it[keyDemoMode] = false }
             }
-            isDemo -> SessionState.DemoMode
-            else -> SessionState.LoggedOut
+            SessionState.LoggedOut
         }
     }
 

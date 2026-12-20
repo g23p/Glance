@@ -32,15 +32,53 @@ val hasReleaseSigning = releaseStoreFile != null &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
-val resolvedVersionName = (project.findProperty("versionName") as String?)
+val versionPropsFile = rootProject.file("version.properties")
+val versionProps = Properties().apply {
+    if (versionPropsFile.isFile) {
+        versionPropsFile.inputStream().use(::load)
+    }
+}
+val baseMajor = versionProps.getProperty("VERSION_MAJOR")?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 1
+val baseMinor = versionProps.getProperty("VERSION_MINOR")?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+val basePatch = versionProps.getProperty("VERSION_PATCH")?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+
+val isCi = !System.getenv("CI").isNullOrBlank()
+val explicitVersionName = (project.findProperty("versionName") as String?)
     ?.trim()
     ?.takeIf { it.isNotEmpty() }
-    ?: "1.0.0"
+val skipVersionBump = project.hasProperty("skipVersionBump")
+val isAssembleReleaseRequested = gradle.startParameter.taskNames.any { task ->
+    task == "assembleRelease" || task.endsWith(":assembleRelease")
+}
+val shouldAutoBumpPatch = !isCi && explicitVersionName == null && !skipVersionBump && isAssembleReleaseRequested
+val targetPatch = if (shouldAutoBumpPatch) basePatch + 1 else basePatch
+
+val resolvedVersionName = explicitVersionName ?: "$baseMajor.$baseMinor.$targetPatch"
+
+fun deriveVersionCode(versionName: String): Int {
+    val parts = versionName.substringBefore("-").split(".")
+    val major = parts.getOrNull(0)?.toIntOrNull()?.coerceAtLeast(0) ?: baseMajor
+    val minor = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 99) ?: 0
+    val patch = parts.getOrNull(2)?.toIntOrNull()?.coerceIn(0, 99) ?: 0
+    return (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+}
+
 val resolvedVersionCode = (project.findProperty("versionCode") as String?)
     ?.trim()
     ?.toIntOrNull()
     ?.takeIf { it > 0 }
-    ?: 1
+    ?: deriveVersionCode(resolvedVersionName)
+
+if (shouldAutoBumpPatch) {
+    tasks.matching { it.name == "assembleRelease" }.configureEach {
+        doLast {
+            versionPropsFile.writeText(
+                "VERSION_MAJOR=$baseMajor\nVERSION_MINOR=$baseMinor\nVERSION_PATCH=$targetPatch\n"
+            )
+            println("Glance version bumped to $resolvedVersionName (versionCode=$resolvedVersionCode)")
+        }
+    }
+}
 
 android {
     namespace = "com.weibotest.app"

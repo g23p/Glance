@@ -65,6 +65,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.weibotest.app.AppContainer
+import com.weibotest.app.WeiboApplication
 import com.weibotest.app.core.data.SessionState
 import com.weibotest.app.core.data.ThemeConfig
 import com.weibotest.app.core.data.ThemeMode
@@ -207,6 +208,16 @@ fun AppRoot(
                 onVideoOpenModeChange = { mode ->
                     scope.launch { container.themePreferences.setVideoOpenMode(mode) }
                 },
+                onDiskCacheLimitChange = { limitMb ->
+                    container.themePreferences.setDiskCacheLimitMb(limitMb)
+                    (container.appContext as? WeiboApplication)?.applyDiskCacheLimitMb(limitMb)
+                },
+                onMeasureCacheBytes = {
+                    (container.appContext as? WeiboApplication)?.measureImageCacheBytes() ?: 0L
+                },
+                onClearCache = {
+                    (container.appContext as? WeiboApplication)?.clearImageCache()
+                },
                 onMiniPlayerPositionChanged = { xFrac, yFrac ->
                     scope.launch { container.themePreferences.setMiniPlayerPosition(xFrac, yFrac) }
                 },
@@ -229,6 +240,9 @@ private fun MainNavHost(
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onVideoOpenModeChange: (VideoOpenMode) -> Unit,
+    onDiskCacheLimitChange: suspend (Int) -> Unit,
+    onMeasureCacheBytes: suspend () -> Long,
+    onClearCache: suspend () -> Unit,
     onMiniPlayerPositionChanged: (Float, Float) -> Unit,
     onFullscreenVideoChanged: (Boolean) -> Unit,
     onPipStateChanged: (
@@ -507,14 +521,6 @@ private fun MainNavHost(
                         composable<RouteWelcome> {
                             WelcomeLoginScreen(
                                 onLoginClick = navigator::openLogin,
-                                onDemoModeClick = {
-                                    scope.launch {
-                                        container.sessionManager.enterDemoMode()
-                                        navController.navigate(RouteFeed) {
-                                            popUpTo<RouteWelcome> { inclusive = true }
-                                        }
-                                    }
-                                },
                             )
                         }
 
@@ -612,6 +618,9 @@ private fun MainNavHost(
                                         onThemeModeChange = onThemeModeChange,
                                         onDynamicColorChange = onDynamicColorChange,
                                         onVideoOpenModeChange = onVideoOpenModeChange,
+                                        onDiskCacheLimitChange = onDiskCacheLimitChange,
+                                        onMeasureCacheBytes = onMeasureCacheBytes,
+                                        onClearCache = onClearCache,
                                         onSwitchAccountOrLogin = navigator::openLogin,
                                         onLogout = {
                                             scope.launch {
@@ -772,6 +781,9 @@ private fun MainNavHost(
                                         onThemeModeChange = onThemeModeChange,
                                         onDynamicColorChange = onDynamicColorChange,
                                         onVideoOpenModeChange = onVideoOpenModeChange,
+                                        onDiskCacheLimitChange = onDiskCacheLimitChange,
+                                        onMeasureCacheBytes = onMeasureCacheBytes,
+                                        onClearCache = onClearCache,
                                         onSwitchAccountOrLogin = navigator::openLogin,
                                         onLogout = {},
                                     )

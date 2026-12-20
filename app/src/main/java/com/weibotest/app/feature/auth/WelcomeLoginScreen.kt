@@ -23,7 +23,6 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,7 +38,6 @@ import com.weibotest.app.R
 @Composable
 fun WelcomeLoginScreen(
     onLoginClick: () -> Unit,
-    onDemoModeClick: () -> Unit,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -129,18 +127,6 @@ fun WelcomeLoginScreen(
                     Text(
                         text = "登录微博账号",
                         style = MaterialTheme.typography.titleMedium,
-                    )
-                }
-                OutlinedButton(
-                    onClick = onDemoModeClick,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                ) {
-                    Text(
-                        text = "先体验本地演示模式",
-                        style = MaterialTheme.typography.titleSmall,
                     )
                 }
             }
