@@ -39,6 +39,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -122,10 +125,14 @@ fun WeiboPostCard(
     val boundsRegistry = LocalTransitionBoundsRegistry.current
     val sharedScope = LocalSharedTransitionScope.current
     val animScope = LocalNavAnimatedVisibilityScope.current
-    val isActiveSharedCard = !isDetailMode &&
-        sharedScope != null &&
-        animScope != null &&
-        boundsRegistry?.activeSharedPostId == post.id
+    val isActiveSharedCard by remember(boundsRegistry, sharedScope, animScope, isDetailMode, post.id) {
+        derivedStateOf {
+            !isDetailMode &&
+                sharedScope != null &&
+                animScope != null &&
+                boundsRegistry?.activeSharedPostId == post.id
+        }
+    }
     val postSharedKey = "post_container_${post.id}"
     val sharedModifier = if (isActiveSharedCard) {
         val exitHandOffMod = rememberExitBackHandOffModifier(postSharedKey, boundsRegistry)
@@ -137,7 +144,10 @@ fun WeiboPostCard(
                     enter = SharedContainerEnterTransition,
                     exit = SharedContainerExitTransition,
                     boundsTransform = PostContainerBoundsTransform,
-                    resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+                    resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(
+                        contentScale = ContentScale.FillWidth,
+                        alignment = Alignment.TopCenter,
+                    ),
                     clipInOverlayDuringTransition = OverlayClip(CardCorner16),
                 )
                 .then(exitHandOffMod)
@@ -425,9 +435,13 @@ private fun RetweetedPostBox(
     val boundsRegistry = LocalTransitionBoundsRegistry.current
     val sharedScope = LocalSharedTransitionScope.current
     val animScope = LocalNavAnimatedVisibilityScope.current
-    val isActiveRetweetShared = sharedScope != null &&
-        animScope != null &&
-        boundsRegistry?.activeSharedPostId == retweeted.id
+    val isActiveRetweetShared by remember(boundsRegistry, sharedScope, animScope, retweeted.id) {
+        derivedStateOf {
+            sharedScope != null &&
+                animScope != null &&
+                boundsRegistry?.activeSharedPostId == retweeted.id
+        }
+    }
     val retweetSharedKey = "post_container_${retweeted.id}"
     val sharedModifier = if (isActiveRetweetShared) {
         val exitHandOffMod = rememberExitBackHandOffModifier(retweetSharedKey, boundsRegistry)
@@ -439,7 +453,10 @@ private fun RetweetedPostBox(
                     enter = SharedContainerEnterTransition,
                     exit = SharedContainerExitTransition,
                     boundsTransform = PostContainerBoundsTransform,
-                    resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+                    resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(
+                        contentScale = ContentScale.FillWidth,
+                        alignment = Alignment.TopCenter,
+                    ),
                     clipInOverlayDuringTransition = OverlayClip(CardCorner16),
                 )
                 .then(exitHandOffMod)
@@ -891,20 +908,27 @@ private fun ArticlePreviewCard(
     val boundsRegistry = LocalTransitionBoundsRegistry.current
     val sharedScope = LocalSharedTransitionScope.current
     val animScope = LocalNavAnimatedVisibilityScope.current
-    val sharedModifier = if (sharedScope != null &&
-        animScope != null &&
-        boundsRegistry?.activeSharedArticleKey == sharedKey
-    ) {
+    val isActiveSharedArticle by remember(boundsRegistry, sharedScope, animScope, sharedKey) {
+        derivedStateOf {
+            sharedScope != null &&
+                animScope != null &&
+                boundsRegistry?.activeSharedArticleKey == sharedKey
+        }
+    }
+    val sharedModifier = if (isActiveSharedArticle) {
         val exitHandOffMod = rememberExitBackHandOffModifier(sharedKey, boundsRegistry)
-        with(sharedScope) {
+        with(sharedScope!!) {
             Modifier
                 .sharedBounds(
                     sharedContentState = rememberSharedContentState(key = sharedKey),
-                    animatedVisibilityScope = animScope,
+                    animatedVisibilityScope = animScope!!,
                     enter = SharedContainerEnterTransition,
                     exit = SharedContainerExitTransition,
                     boundsTransform = PostContainerBoundsTransform,
-                    resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+                    resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(
+                        contentScale = ContentScale.FillWidth,
+                        alignment = Alignment.TopCenter,
+                    ),
                     clipInOverlayDuringTransition = OverlayClip(CardCorner16),
                 )
                 .then(exitHandOffMod)

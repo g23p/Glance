@@ -64,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -147,7 +148,9 @@ fun DetailScreen(
     val enterInsetProgress = remember(entryId) { Animatable(if (hasCompletedEnter) 1f else 0f) }
 
     LaunchedEffect(entryId) {
-        if (!hasCompletedEnter) {
+        if (hasCompletedEnter) {
+            viewModel.onEnterTransitionFinished()
+        } else {
             try {
                 enterInsetProgress.animateTo(
                     targetValue = 1f,
@@ -158,6 +161,7 @@ fun DetailScreen(
                 )
             } finally {
                 hasCompletedEnter = true
+                viewModel.onEnterTransitionFinished()
             }
         }
     }
@@ -485,11 +489,15 @@ internal fun CommentItemRow(
     val boundsRegistry = LocalTransitionBoundsRegistry.current
     val sharedScope = LocalSharedTransitionScope.current
     val animScope = LocalNavAnimatedVisibilityScope.current
-    val isActiveSharedComment = !isSubLevel &&
-        !sharedBoundsKey.isNullOrBlank() &&
-        sharedScope != null &&
-        animScope != null &&
-        boundsRegistry?.activeSharedCommentKey == sharedBoundsKey
+    val isActiveSharedComment by remember(boundsRegistry, sharedScope, animScope, isSubLevel, sharedBoundsKey) {
+        derivedStateOf {
+            !isSubLevel &&
+                !sharedBoundsKey.isNullOrBlank() &&
+                sharedScope != null &&
+                animScope != null &&
+                boundsRegistry?.activeSharedCommentKey == sharedBoundsKey
+        }
+    }
     val sharedModifier = if (isActiveSharedComment) {
         val exitHandOffMod = rememberExitBackHandOffModifier(sharedBoundsKey!!, boundsRegistry)
         with(sharedScope!!) {
@@ -500,7 +508,10 @@ internal fun CommentItemRow(
                     enter = SharedContainerEnterTransition,
                     exit = SharedContainerExitTransition,
                     boundsTransform = PostContainerBoundsTransform,
-                    resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+                    resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(
+                        contentScale = ContentScale.FillWidth,
+                        alignment = Alignment.TopCenter,
+                    ),
                     clipInOverlayDuringTransition = OverlayClip(CommentCardCorner),
                 )
                 .then(exitHandOffMod)

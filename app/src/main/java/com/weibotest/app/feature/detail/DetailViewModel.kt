@@ -7,11 +7,14 @@ import com.weibotest.app.core.data.WeiboRepository
 import com.weibotest.app.core.model.WeiboComment
 import com.weibotest.app.core.model.WeiboPost
 import com.weibotest.app.core.model.WeiboUser
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class DetailUiState(
     val post: WeiboPost? = null,
@@ -44,15 +47,44 @@ class DetailViewModel(
     )
     val uiState: StateFlow<DetailUiState> = _uiState.asStateFlow()
 
+    private val enterTransitionGate = CompletableDeferred<Unit>()
+
     init {
+        if (initialPost == null) {
+            enterTransitionGate.complete(Unit)
+        }
         loadDetailAndComments()
+    }
+
+    fun onEnterTransitionFinished() {
+        enterTransitionGate.complete(Unit)
+    }
+
+    private suspend fun awaitEnterTransitionReady() {
+        withTimeoutOrNull(420L) {
+            enterTransitionGate.await()
+        }
     }
 
     private fun loadDetailAndComments() {
         viewModelScope.launch {
-            runCatching {
-                repository.getPostDetail(postId)
-            }.onSuccess { fullPost ->
+            val prefetchedComments = initialPost?.let { cached ->
+                async {
+                    runCatching {
+                        repository.getComments(
+                            targetId = cached.id,
+                            authorUid = cached.author.id,
+                            flow = 0,
+                            fetchLevel = 0,
+                            maxId = "",
+                        )
+                    }
+                }
+            }
+            val detailResult = runCatching { repository.getPostDetail(postId) }
+            awaitEnterTransitionReady()
+
+            detailResult.onSuccess { fullPost ->
                 val resolvedPost = if (
                     initialPost != null &&
                     fullPost.author.id == initialPost.author.id &&
@@ -68,7 +100,30 @@ class DetailViewModel(
                     fullPost
                 }
                 _uiState.update { it.copy(post = resolvedPost, isLoadingPost = false) }
-                loadComments(resolvedPost.id, resolvedPost.author.id, refresh = true)
+
+                if (prefetchedComments != null && resolvedPost.id == initialPost.id && _uiState.value.commentFlow == 0) {
+                    val commentsResult = prefetchedComments.await()
+                    commentsResult.onSuccess { page ->
+                        _uiState.update { state ->
+                            if (state.commentFlow != 0) {
+                                state
+                            } else {
+                                state.copy(
+                                    comments = page.comments,
+                                    commentsTotal = page.totalNumber.coerceAtLeast(page.comments.size),
+                                    commentsNextCursor = page.nextCursor,
+                                    commentsHasMore = page.hasMore,
+                                    isLoadingComments = false,
+                                )
+                            }
+                        }
+                    }.onFailure {
+                        _uiState.update { it.copy(isLoadingComments = false) }
+                    }
+                } else {
+                    prefetchedComments?.cancel()
+                    loadComments(resolvedPost.id, resolvedPost.author.id, refresh = true)
+                }
             }.onFailure { err ->
                 val fallback = _uiState.value.post
                 _uiState.update {
@@ -77,8 +132,29 @@ class DetailViewModel(
                         errorMessage = if (fallback == null) err.message ?: "加载详情失败" else null,
                     )
                 }
-                if (fallback != null) {
+                if (fallback != null && prefetchedComments != null && _uiState.value.commentFlow == 0) {
+                    prefetchedComments.await().onSuccess { page ->
+                        _uiState.update { state ->
+                            if (state.commentFlow != 0) {
+                                state
+                            } else {
+                                state.copy(
+                                    comments = page.comments,
+                                    commentsTotal = page.totalNumber.coerceAtLeast(page.comments.size),
+                                    commentsNextCursor = page.nextCursor,
+                                    commentsHasMore = page.hasMore,
+                                    isLoadingComments = false,
+                                )
+                            }
+                        }
+                    }.onFailure {
+                        _uiState.update { it.copy(isLoadingComments = false) }
+                    }
+                } else if (fallback != null) {
+                    prefetchedComments?.cancel()
                     loadComments(fallback.id, fallback.author.id, refresh = true)
+                } else {
+                    prefetchedComments?.cancel()
                 }
             }
         }

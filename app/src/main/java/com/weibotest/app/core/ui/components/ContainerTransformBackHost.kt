@@ -267,38 +267,36 @@ fun ContainerTransformPredictiveBackHost(
     ) {
         if (!isCommittingBack && backProgress.value > 0.001f) {
             val version = boundsRegistry?.backdropVersion ?: 0
-            val snapshot = if (version >= 0) {
-                boundsRegistry?.getBackdropSnapshot(previousEntryId, hostSize, isDark)
+            val backdrop = if (version >= 0) {
+                boundsRegistry?.getBackdrop(previousEntryId, hostSize, isDark)
             } else {
                 null
             }
             val isSharedContainer = !sharedKey.isNullOrBlank()
+            val targetScale = if (isSharedContainer) 0.96f else SHARED_AXIS_Z_UNDERLYING_SCALE
+            val targetAlpha = if (isSharedContainer) 0.84f else SHARED_AXIS_Z_UNDERLYING_ALPHA
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawRect(surfaceColor)
-                if (snapshot != null) {
+                if (backdrop != null) {
                     val dstSize = IntSize(
                         width = size.width.roundToInt().coerceAtLeast(1),
                         height = size.height.roundToInt().coerceAtLeast(1),
                     )
-                    if (isSharedContainer) {
-                        scale(scaleX = 0.96f, scaleY = 0.96f, pivot = center) {
-                            drawImage(
-                                image = snapshot.bitmap,
-                                dstSize = dstSize,
-                                alpha = 0.84f,
-                            )
-                        }
-                    } else {
-                        scale(
-                            scaleX = SHARED_AXIS_Z_UNDERLYING_SCALE,
-                            scaleY = SHARED_AXIS_Z_UNDERLYING_SCALE,
-                            pivot = center,
-                        ) {
-                            drawImage(
-                                image = snapshot.bitmap,
-                                dstSize = dstSize,
-                                alpha = SHARED_AXIS_Z_UNDERLYING_ALPHA,
-                            )
+                    scale(scaleX = targetScale, scaleY = targetScale, pivot = center) {
+                        when (backdrop) {
+                            is ResolvedBackdrop.Bitmap -> {
+                                drawImage(
+                                    image = backdrop.snapshot.bitmap,
+                                    dstSize = dstSize,
+                                    alpha = targetAlpha,
+                                )
+                            }
+                            is ResolvedBackdrop.LiveLayer -> {
+                                if (!backdrop.layer.isReleased) {
+                                    backdrop.layer.alpha = targetAlpha
+                                    drawLayer(backdrop.layer)
+                                }
+                            }
                         }
                     }
                 } else {

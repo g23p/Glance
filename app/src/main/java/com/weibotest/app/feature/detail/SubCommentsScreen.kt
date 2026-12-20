@@ -69,7 +69,9 @@ fun SubCommentsScreen(
     val enterInsetProgress = remember(entryId) { Animatable(if (hasCompletedEnter) 1f else 0f) }
 
     LaunchedEffect(entryId) {
-        if (!hasCompletedEnter) {
+        if (hasCompletedEnter) {
+            viewModel.onEnterTransitionFinished()
+        } else {
             try {
                 enterInsetProgress.animateTo(
                     targetValue = 1f,
@@ -80,6 +82,7 @@ fun SubCommentsScreen(
                 )
             } finally {
                 hasCompletedEnter = true
+                viewModel.onEnterTransitionFinished()
             }
         }
     }

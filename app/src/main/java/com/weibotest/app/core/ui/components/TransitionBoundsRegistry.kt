@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.unit.IntSize
 import com.weibotest.app.core.model.WeiboImage
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 data class BackdropSnapshot(
@@ -34,6 +36,19 @@ data class BackdropSnapshot(
     val size: IntSize,
     val isDark: Boolean,
 )
+
+private data class PendingBackdropLayer(
+    val layer: GraphicsLayer,
+    val size: IntSize,
+    val isDark: Boolean,
+    val graphicsContext: GraphicsContext,
+    val job: Job,
+)
+
+sealed interface ResolvedBackdrop {
+    data class Bitmap(val snapshot: BackdropSnapshot) : ResolvedBackdrop
+    data class LiveLayer(val layer: GraphicsLayer, val size: IntSize) : ResolvedBackdrop
+}
 
 data class PredictiveBackHandOff(
     val sharedKey: String,
@@ -59,6 +74,7 @@ data class ExitTopInsetHandOff(
 class TransitionBoundsRegistry {
     private val imageBounds = HashMap<String, Rect>()
     private val backdropSnapshots = HashMap<String, BackdropSnapshot>()
+    private val pendingBackdropLayers = HashMap<String, PendingBackdropLayer>()
     private var pendingCaptureEntryId: String? = null
     private var committedPredictiveBackEntryId: String? = null
 
@@ -111,23 +127,57 @@ class TransitionBoundsRegistry {
         graphicsContext: GraphicsContext,
         scope: CoroutineScope,
     ) {
-        scope.launch {
+        pendingBackdropLayers.remove(entryId)?.let { old ->
+            old.job.cancel()
+            if (!old.layer.isReleased) {
+                old.graphicsContext.releaseGraphicsLayer(old.layer)
+            }
+        }
+        val job = scope.launch {
             try {
-                val bitmap = layer.toImageBitmap()
-                backdropSnapshots[entryId] = BackdropSnapshot(
-                    bitmap = bitmap,
-                    size = size,
-                    isDark = isDark,
-                )
-                backdropVersion++
+                // Defer GPU->CPU readback past the container-transform expansion so frame 0-22 stay jank-free.
+                delay(CONTAINER_TRANSFORM_DURATION_MS + 40L)
+                if (!layer.isReleased) {
+                    val bitmap = layer.toImageBitmap()
+                    backdropSnapshots[entryId] = BackdropSnapshot(
+                        bitmap = bitmap,
+                        size = size,
+                        isDark = isDark,
+                    )
+                    backdropVersion++
+                }
             } catch (_: Throwable) {
-                // Keep fallback scrim safe if hardware capture fails
+                // Keep fallback scrim safe if hardware capture fails or coroutine cancels
             } finally {
+                if (pendingBackdropLayers[entryId]?.layer === layer) {
+                    pendingBackdropLayers.remove(entryId)
+                }
                 if (!layer.isReleased) {
                     graphicsContext.releaseGraphicsLayer(layer)
                 }
             }
         }
+        pendingBackdropLayers[entryId] = PendingBackdropLayer(
+            layer = layer,
+            size = size,
+            isDark = isDark,
+            graphicsContext = graphicsContext,
+            job = job,
+        )
+    }
+
+    fun getBackdrop(entryId: String?, currentSize: IntSize, isDark: Boolean): ResolvedBackdrop? {
+        val snapshot = getBackdropSnapshot(entryId, currentSize, isDark)
+        if (snapshot != null) return ResolvedBackdrop.Bitmap(snapshot)
+        if (entryId == null) return null
+        val pending = pendingBackdropLayers[entryId] ?: return null
+        if (pending.isDark != isDark || pending.layer.isReleased) return null
+        if (currentSize != IntSize.Zero) {
+            val sameOrientation = (pending.size.width >= pending.size.height) ==
+                (currentSize.width >= currentSize.height)
+            if (!sameOrientation) return null
+        }
+        return ResolvedBackdrop.LiveLayer(pending.layer, pending.size)
     }
 
     fun getBackdropSnapshot(entryId: String?, currentSize: IntSize, isDark: Boolean): BackdropSnapshot? {
@@ -150,10 +200,29 @@ class TransitionBoundsRegistry {
                 iterator.remove()
             }
         }
+        val pendingIterator = pendingBackdropLayers.entries.iterator()
+        while (pendingIterator.hasNext()) {
+            val (id, pending) = pendingIterator.next()
+            if (id !in activeEntryIds) {
+                pendingIterator.remove()
+                pending.job.cancel()
+                if (!pending.layer.isReleased) {
+                    pending.graphicsContext.releaseGraphicsLayer(pending.layer)
+                }
+            }
+        }
     }
 
     fun clearAllBackdrops() {
         backdropSnapshots.clear()
+        val pendingList = pendingBackdropLayers.values.toList()
+        pendingBackdropLayers.clear()
+        for (pending in pendingList) {
+            pending.job.cancel()
+            if (!pending.layer.isReleased) {
+                pending.graphicsContext.releaseGraphicsLayer(pending.layer)
+            }
+        }
     }
 
     fun startExitHandOff(

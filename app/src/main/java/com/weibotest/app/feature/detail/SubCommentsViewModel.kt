@@ -5,11 +5,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.weibotest.app.core.data.WeiboRepository
 import com.weibotest.app.core.model.WeiboComment
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class SubCommentsUiState(
     val rootComment: WeiboComment? = null,
@@ -41,13 +43,28 @@ class SubCommentsViewModel(
     )
     val uiState: StateFlow<SubCommentsUiState> = _uiState.asStateFlow()
 
+    private val enterTransitionGate = CompletableDeferred<Unit>()
+
     init {
+        if (initialRoot == null) {
+            enterTransitionGate.complete(Unit)
+        }
         loadInitial()
+    }
+
+    fun onEnterTransitionFinished() {
+        enterTransitionGate.complete(Unit)
+    }
+
+    private suspend fun awaitEnterTransitionReady() {
+        withTimeoutOrNull(420L) {
+            enterTransitionGate.await()
+        }
     }
 
     private fun loadInitial() {
         viewModelScope.launch {
-            runCatching {
+            val result = runCatching {
                 repository.getComments(
                     targetId = rootCommentId,
                     authorUid = postAuthorUid,
@@ -55,7 +72,9 @@ class SubCommentsViewModel(
                     fetchLevel = 1,
                     maxId = "0",
                 )
-            }.onSuccess { page ->
+            }
+            awaitEnterTransitionReady()
+            result.onSuccess { page ->
                 val resolved = if (page.comments.isNotEmpty()) {
                     page.comments
                 } else {
