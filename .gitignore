@@ -1,0 +1,32 @@
+# Gradle & Build outputs
+.gradle/
+.kotlin/
+.cxx/
+build/
+app/build/
+
+# Local environment & signing
+local.properties
+*.jks
+*.keystore
+*.p12
+keystore.properties
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Local handover docs
+/dev-environment.md
+/session-1-research-summary.md
+/weibo-web-api-mapping.md
+
+# Artifacts, dumps & recordings
+*.apk
+*.aab
+*.ap_
+*.mp4
+*.hprof
+captures/

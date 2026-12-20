@@ -1,0 +1,228 @@
+package com.weibotest.app.navigation
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
+import android.os.Build
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.navigation.NavHostController
+import com.weibotest.app.AppContainer
+import com.weibotest.app.core.data.ThemeMode
+import com.weibotest.app.core.model.DtoMappers
+import com.weibotest.app.core.model.WeiboArticleCard
+import com.weibotest.app.core.model.WeiboComment
+import com.weibotest.app.core.model.WeiboImage
+import com.weibotest.app.core.model.WeiboPost
+import com.weibotest.app.core.model.WeiboUser
+import com.weibotest.app.core.model.WeiboVideo
+import com.weibotest.app.core.ui.components.TransitionBoundsRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+internal data class ImageViewerState(
+    val images: List<WeiboImage>,
+    val initialIndex: Int,
+)
+
+class AppNavigationActions(
+    private val context: Context,
+    private val navController: NavHostController,
+    private val container: AppContainer,
+    private val scope: CoroutineScope,
+    private val boundsRegistry: TransitionBoundsRegistry? = null,
+    private val onOpenVideo: (WeiboPost, WeiboVideo) -> Unit,
+) {
+    private var resolvingShortUrl = false
+
+    fun openPost(post: WeiboPost) {
+        container.putCachedPost(post)
+        val isContainer = boundsRegistry?.activeSharedPostId == post.id
+        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        navController.navigate(RouteDetail(postId = post.id, isContainerTransform = isContainer))
+    }
+
+    private fun openPostById(idOrMblogid: String) {
+        if (idOrMblogid.isBlank()) return
+        boundsRegistry?.activeSharedPostId = null
+        boundsRegistry?.activeSharedArticleKey = null
+        boundsRegistry?.activeSharedCommentKey = null
+        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        navController.navigate(RouteDetail(postId = idOrMblogid, isContainerTransform = false))
+    }
+
+    fun openSubComments(rootComment: WeiboComment, postAuthorUid: String, sharedKey: String) {
+        if (rootComment.id.isBlank()) return
+        container.putCachedComment(rootComment)
+        boundsRegistry?.activeSharedPostId = null
+        boundsRegistry?.activeSharedArticleKey = null
+        boundsRegistry?.activeSharedCommentKey = sharedKey.takeIf { it.isNotBlank() }
+        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        navController.navigate(
+            RouteSubComments(
+                rootCommentId = rootComment.id,
+                postAuthorUid = postAuthorUid,
+                sharedKey = sharedKey,
+            ),
+        )
+    }
+
+    fun openAuthor(user: WeiboUser) {
+        if (user.id.isBlank() && user.screenName.isBlank()) return
+        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        navController.navigate(RouteProfile(uid = user.id, screenName = user.screenName))
+    }
+
+    fun openMention(name: String) {
+        if (name.isBlank()) return
+        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        navController.navigate(RouteProfile(uid = "", screenName = name))
+    }
+
+    fun openTopic(topic: String) {
+        val normalized = topic.trim()
+        if (normalized.isBlank()) return
+        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        navController.navigate(RouteTopicSearch(query = "#$normalized#"))
+    }
+
+    fun openArticle(article: WeiboArticleCard) {
+        if (article.articleId.isBlank()) return
+        val sharedKey = boundsRegistry?.activeSharedArticleKey.orEmpty()
+        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        navController.navigate(
+            RouteArticle(
+                articleId = article.articleId,
+                pageUrl = article.pageUrl,
+                sharedKey = sharedKey,
+            ),
+        )
+    }
+
+    fun openVideo(post: WeiboPost, video: WeiboVideo) {
+        onOpenVideo(post, video)
+    }
+
+    fun openFriends(uid: String, fans: Boolean) {
+        if (uid.isBlank()) return
+        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        navController.navigate(RouteFriendsList(uid = uid, fans = fans))
+    }
+
+    fun openLogin() {
+        navController.navigate(RouteWebViewLogin) {
+            launchSingleTop = true
+        }
+    }
+
+    fun openLink(url: String) {
+        if (WeiboLinkRouter.resolveTarget(url) != null) {
+            routeResolvedLink(url)
+            return
+        }
+        if (WeiboLinkRouter.isWeiboShortUrl(url)) {
+            if (resolvingShortUrl) return
+            resolvingShortUrl = true
+            scope.launch {
+                try {
+                    val resolved = runCatching { container.repository.resolveShortUrl(url) }
+                        .getOrDefault(url)
+                    routeResolvedLink(resolved)
+                } finally {
+                    resolvingShortUrl = false
+                }
+            }
+            return
+        }
+        openExternalUrl(url)
+    }
+
+    private fun routeResolvedLink(url: String) {
+        when (val target = WeiboLinkRouter.resolveTarget(url)) {
+            is WeiboLinkTarget.Post -> openPostById(target.idOrMblogid)
+            is WeiboLinkTarget.Article -> {
+                boundsRegistry?.activeSharedPostId = null
+                boundsRegistry?.activeSharedArticleKey = null
+                boundsRegistry?.activeSharedCommentKey = null
+                boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+                navController.navigate(
+                    RouteArticle(
+                        articleId = target.articleId,
+                        pageUrl = target.pageUrl,
+                        sharedKey = "",
+                    ),
+                )
+            }
+            null -> openExternalUrl(url)
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return
+        runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            if (context !is Activity) {
+                viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(viewIntent)
+        }
+    }
+}
+
+fun resolveUseDark(mode: ThemeMode, systemDark: Boolean): Boolean {
+    return when (mode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+}
+
+fun ComponentActivity.isSystemNightMode(): Boolean {
+    return (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+}
+
+fun ComponentActivity.applyWeiboSystemBars(useDark: Boolean) {
+    val barStyle = if (useDark) {
+        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+    } else {
+        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+    }
+    enableEdgeToEdge(
+        statusBarStyle = barStyle,
+        navigationBarStyle = barStyle,
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        window.isNavigationBarContrastEnforced = false
+    }
+}
+
+fun ComponentActivity.applyInitialWindowChrome(useDark: Boolean) {
+    val bgColor = if (useDark) 0xFF1E2025.toInt() else 0xFFFEF7FF.toInt()
+    window.setBackgroundDrawable(ColorDrawable(bgColor))
+    applyWeiboSystemBars(useDark)
+    requestHighestRefreshRate()
+}
+
+private fun ComponentActivity.requestHighestRefreshRate() {
+    runCatching {
+        val currentDisplay = display ?: return
+        val currentMode = currentDisplay.mode ?: return
+        val bestMode = currentDisplay.supportedModes
+            .filter {
+                it.physicalWidth == currentMode.physicalWidth &&
+                    it.physicalHeight == currentMode.physicalHeight
+            }
+            .maxByOrNull { it.refreshRate }
+            ?: return
+        if (bestMode.modeId != currentMode.modeId && bestMode.refreshRate > currentMode.refreshRate) {
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = bestMode.modeId
+            }
+        }
+    }
+}

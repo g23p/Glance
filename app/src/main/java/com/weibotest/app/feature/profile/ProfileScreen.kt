@@ -1,0 +1,533 @@
+package com.weibotest.app.feature.profile
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.weibotest.app.core.data.ThemeConfig
+import com.weibotest.app.core.data.ThemeMode
+import com.weibotest.app.core.data.VideoOpenMode
+import com.weibotest.app.core.model.WeiboArticleCard
+import com.weibotest.app.core.model.WeiboImage
+import com.weibotest.app.core.model.WeiboPost
+import com.weibotest.app.core.model.WeiboUser
+import com.weibotest.app.core.model.WeiboVideo
+import com.weibotest.app.core.ui.components.WeiboAvatar
+import com.weibotest.app.core.ui.components.WeiboNetworkImage
+import com.weibotest.app.core.ui.components.WeiboPostCard
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfileScreen(
+    viewModel: ProfileViewModel,
+    isSelfTab: Boolean,
+    isDemoMode: Boolean,
+    themeConfig: ThemeConfig,
+    bottomBarInset: Dp,
+    onBack: () -> Unit,
+    onPostClick: (WeiboPost) -> Unit,
+    onAuthorClick: (WeiboUser) -> Unit,
+    onImageClick: (List<WeiboImage>, Int) -> Unit,
+    onVideoClick: (WeiboPost, WeiboVideo) -> Unit,
+    onArticleClick: (WeiboArticleCard) -> Unit,
+    onMentionClick: (String) -> Unit,
+    onTopicClick: (String) -> Unit,
+    onLinkClick: (String) -> Unit,
+    onOpenFriends: (uid: String, fans: Boolean) -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
+    onVideoOpenModeChange: (VideoOpenMode) -> Unit = {},
+    onSwitchAccountOrLogin: () -> Unit,
+    onLogout: () -> Unit,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var showSettings by remember { mutableStateOf(false) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = {
+                Text(if (isSelfTab) "我的主页" else state.summary?.user?.screenName ?: "用户主页")
+            },
+            navigationIcon = {
+                if (!isSelfTab) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                    }
+                }
+            },
+            actions = {
+                if (isSelfTab) {
+                    IconButton(onClick = { showSettings = true }) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "设置与主题")
+                    }
+                }
+            },
+        )
+
+        when {
+            state.isLoadingProfile && state.summary == null -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+
+            state.errorMessage != null && state.summary == null -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(state.errorMessage.orEmpty())
+                }
+            }
+
+            else -> {
+                val summary = state.summary ?: return@Column
+                val user = summary.user
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = bottomBarInset + navBarBottom + 24.dp),
+                ) {
+                    item(key = "profile_header") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                WeiboAvatar(user = user, sizeDp = 72)
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = user.screenName,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (user.verified) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Verified,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    if (user.verifiedReason.isNotBlank()) {
+                                        Text(
+                                            text = user.verifiedReason,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    val loc = summary.ipLocation.ifBlank { user.location }
+                                    if (loc.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.LocationOn,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text(
+                                                text = "IP属地：$loc",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (user.description.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = user.description,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                ) {
+                                    StatColumn(
+                                        value = user.friendsCount.toString(),
+                                        label = "关注",
+                                        onClick = { onOpenFriends(user.id, false) },
+                                    )
+                                    StatColumn(
+                                        value = user.followersCountText.ifBlank { user.followersCount.toString() },
+                                        label = "粉丝",
+                                        onClick = { onOpenFriends(user.id, true) },
+                                    )
+                                    StatColumn(
+                                        value = user.statusesCount.toString(),
+                                        label = "微博",
+                                        onClick = { viewModel.selectTab(0) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "profile_tabs") {
+                        PrimaryTabRow(selectedTabIndex = state.selectedTab) {
+                            Tab(
+                                selected = state.selectedTab == 0,
+                                onClick = { viewModel.selectTab(0) },
+                                text = { Text("微博") },
+                            )
+                            Tab(
+                                selected = state.selectedTab == 1,
+                                onClick = { viewModel.selectTab(1) },
+                                text = { Text("相册") },
+                            )
+                            Tab(
+                                selected = state.selectedTab == 2,
+                                onClick = { viewModel.selectTab(2) },
+                                text = { Text("视频") },
+                            )
+                        }
+                    }
+
+                    when (state.selectedTab) {
+                        0 -> {
+                            if (state.isLoadingPosts && state.posts.isEmpty()) {
+                                item(key = "posts_loading") { LoadingBox() }
+                            } else {
+                                items(state.posts, key = { "u_${it.id}" }) { post ->
+                                    WeiboPostCard(
+                                        post = post,
+                                        onPostClick = onPostClick,
+                                        onAuthorClick = onAuthorClick,
+                                        onImageClick = onImageClick,
+                                        onVideoClick = onVideoClick,
+                                        onArticleClick = onArticleClick,
+                                        onMentionClick = onMentionClick,
+                                        onTopicClick = onTopicClick,
+                                        onLinkClick = onLinkClick,
+                                    )
+                                }
+                            }
+                        }
+
+                        1 -> {
+                            if (state.isLoadingImages) {
+                                item(key = "img_loading") { LoadingBox() }
+                            } else {
+                                val rows = state.images.chunked(3)
+                                items(rows) { rowItems ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        rowItems.forEachIndexed { idx, img ->
+                                            val allWeiboImgs = state.images.map {
+                                                WeiboImage(it.pid, it.thumbUrl, it.largeUrl, 0, 0)
+                                            }
+                                            val globalIdx = state.images.indexOf(img).coerceAtLeast(idx)
+                                            WeiboNetworkImage(
+                                                url = img.thumbUrl,
+                                                contentDescription = null,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(1f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onImageClick(allWeiboImgs, globalIdx) },
+                                            )
+                                        }
+                                        repeat(3 - rowItems.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        2 -> {
+                            if (state.isLoadingVideos) {
+                                item(key = "vid_loading") { LoadingBox() }
+                            } else if (state.videoPosts.isEmpty()) {
+                                item(key = "vid_empty") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(40.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "暂无视频内容",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(state.videoPosts, key = { "v_${it.id}" }) { post ->
+                                    WeiboPostCard(
+                                        post = post,
+                                        onPostClick = onPostClick,
+                                        onAuthorClick = onAuthorClick,
+                                        onImageClick = onImageClick,
+                                        onVideoClick = onVideoClick,
+                                        onArticleClick = onArticleClick,
+                                        onMentionClick = onMentionClick,
+                                        onTopicClick = onTopicClick,
+                                        onLinkClick = onLinkClick,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+
+    if (showSettings) {
+        SettingsBottomSheet(
+            isDemoMode = isDemoMode,
+            themeConfig = themeConfig,
+            onThemeModeChange = onThemeModeChange,
+            onDynamicColorChange = onDynamicColorChange,
+            onVideoOpenModeChange = onVideoOpenModeChange,
+            onSwitchAccountOrLogin = {
+                showSettings = false
+                onSwitchAccountOrLogin()
+            },
+            onLogout = {
+                showSettings = false
+                onLogout()
+            },
+            onDismiss = { showSettings = false },
+        )
+    }
+}
+
+@Composable
+private fun StatColumn(
+    value: String,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun LoadingBox() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(36.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        CircularProgressIndicator()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsBottomSheet(
+    isDemoMode: Boolean,
+    themeConfig: ThemeConfig,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
+    onVideoOpenModeChange: (VideoOpenMode) -> Unit,
+    onSwitchAccountOrLogin: () -> Unit,
+    onLogout: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                text = "外观与账号设置",
+                style = MaterialTheme.typography.titleLarge,
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "深浅色模式",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                val modes = listOf(
+                    ThemeMode.SYSTEM to "跟随系统",
+                    ThemeMode.LIGHT to "浅色",
+                    ThemeMode.DARK to "深色",
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    modes.forEachIndexed { index, (mode, label) ->
+                        SegmentedButton(
+                            selected = themeConfig.mode == mode,
+                            onClick = { onThemeModeChange(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
+                        ) {
+                            Text(label)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "莫奈动态取色 (Material You)",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = "Android 12+ 自动提取系统壁纸色彩",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = themeConfig.dynamicColorEnabled,
+                    onCheckedChange = onDynamicColorChange,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "视频默认打开方式",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                val videoModes = listOf(
+                    VideoOpenMode.FULLSCREEN to "全屏播放",
+                    VideoOpenMode.MINI_WINDOW to "应用内小窗",
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    videoModes.forEachIndexed { index, (mode, label) ->
+                        SegmentedButton(
+                            selected = themeConfig.videoOpenMode == mode,
+                            onClick = { onVideoOpenModeChange(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = videoModes.size),
+                        ) {
+                            Text(label)
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(
+                    onClick = onSwitchAccountOrLogin,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (isDemoMode) "登录真实微博账号" else "重新登录 / 切换账号")
+                }
+                FilledTonalButton(
+                    onClick = onLogout,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (isDemoMode) "退出演示模式" else "退出登录并清除 Cookie")
+                }
+            }
+        }
+    }
+}
