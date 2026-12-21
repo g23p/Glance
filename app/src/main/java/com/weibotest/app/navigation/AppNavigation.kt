@@ -114,7 +114,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object RouteMe
 @Serializable data class RouteDetail(
     val postId: String,
-    val isContainerTransform: Boolean = true,
+    val sharedKey: String = "",
 )
 @Serializable data class RouteSubComments(
     val rootCommentId: String,
@@ -341,7 +341,7 @@ private fun MainNavHost(
         val dest = entry.destination
         when {
             dest.hasRoute<RouteDetail>() ->
-                runCatching { entry.toRoute<RouteDetail>().isContainerTransform }.getOrDefault(false)
+                runCatching { entry.toRoute<RouteDetail>().sharedKey.isNotBlank() }.getOrDefault(false)
             dest.hasRoute<RouteArticle>() ->
                 runCatching { entry.toRoute<RouteArticle>().sharedKey.isNotBlank() }.getOrDefault(false)
             dest.hasRoute<RouteSubComments>() ->
@@ -371,26 +371,18 @@ private fun MainNavHost(
                 }
                 when {
                     currentDest?.hasRoute<RouteDetail>() == true -> {
-                        val settledRoute = runCatching {
-                            backStackEntry?.toRoute<RouteDetail>()
+                        val settledPostKey = runCatching {
+                            backStackEntry?.toRoute<RouteDetail>()?.sharedKey
                         }.getOrNull()
                         boundsRegistry?.activeSharedArticleKey = null
                         boundsRegistry?.activeSharedCommentKey = null
-                        boundsRegistry?.activeSharedPostId = if (
-                            settledRoute != null &&
-                            settledRoute.isContainerTransform &&
-                            settledRoute.postId.isNotBlank()
-                        ) {
-                            settledRoute.postId
-                        } else {
-                            null
-                        }
+                        boundsRegistry?.activeSharedPostKey = settledPostKey?.takeIf { it.isNotBlank() }
                     }
                     currentDest?.hasRoute<RouteArticle>() == true -> {
                         val settledArticleKey = runCatching {
                             backStackEntry?.toRoute<RouteArticle>()?.sharedKey
                         }.getOrNull()
-                        boundsRegistry?.activeSharedPostId = null
+                        boundsRegistry?.activeSharedPostKey = null
                         boundsRegistry?.activeSharedCommentKey = null
                         boundsRegistry?.activeSharedArticleKey = settledArticleKey?.takeIf { it.isNotBlank() }
                     }
@@ -398,12 +390,12 @@ private fun MainNavHost(
                         val settledCommentKey = runCatching {
                             backStackEntry?.toRoute<RouteSubComments>()?.sharedKey
                         }.getOrNull()
-                        boundsRegistry?.activeSharedPostId = null
+                        boundsRegistry?.activeSharedPostKey = null
                         boundsRegistry?.activeSharedArticleKey = null
                         boundsRegistry?.activeSharedCommentKey = settledCommentKey?.takeIf { it.isNotBlank() }
                     }
                     else -> {
-                        boundsRegistry?.activeSharedPostId = null
+                        boundsRegistry?.activeSharedPostKey = null
                         boundsRegistry?.activeSharedArticleKey = null
                         boundsRegistry?.activeSharedCommentKey = null
                     }
@@ -646,13 +638,8 @@ private fun MainNavHost(
                             )
                             val isTopEntry = backStackEntry?.id == entry.id
                             val previousEntryId = rememberPreviousEntryId(entry.id, isTopEntry, navController)
-                            val sharedKey = if (
-                                route.isContainerTransform &&
-                                boundsRegistry?.activeSharedPostId == route.postId
-                            ) {
-                                "post_container_${route.postId}"
-                            } else {
-                                null
+                            val sharedKey = route.sharedKey.takeIf {
+                                it.isNotBlank() && boundsRegistry?.activeSharedPostKey == it
                             }
                             val animateTopInsetOnEnter = remember(entry.id) { sharedKey != null }
 

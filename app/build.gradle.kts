@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -10,21 +11,44 @@ plugins {
 val localKeystoreProps = Properties().apply {
     val propsFile = rootProject.file("keystore.properties")
     if (propsFile.isFile) {
-        propsFile.inputStream().use(::load)
+        propsFile.reader(Charsets.UTF_8).use(::load)
     }
 }
 
-fun signingValue(envKey: String, propKey: String): String? =
-    System.getenv(envKey)?.takeIf { it.isNotBlank() }
-        ?: localKeystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+fun signingValue(envKey: String, vararg propKeys: String): String? {
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }?.let { return it }
+    for (propKey in propKeys) {
+        localKeystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }?.let { return it }
+    }
+    return null
+}
 
-val releaseStoreFilePath = signingValue("SIGNING_KEYSTORE_PATH", "storeFile")
-val releaseStorePassword = signingValue("SIGNING_KEYSTORE_PASSWORD", "storePassword")
-val releaseKeyAlias = signingValue("SIGNING_KEY_ALIAS", "keyAlias")
-val releaseKeyPassword = signingValue("SIGNING_KEY_PASSWORD", "keyPassword")
-val releaseStoreFile = releaseStoreFilePath?.let { path ->
-    val f = file(path)
-    if (f.isAbsolute) f else rootProject.file(path)
+val releaseStoreFilePath = signingValue("SIGNING_KEYSTORE_PATH", "SIGNING_KEYSTORE_PATH", "storeFile")?.trim()
+val releaseStoreBase64 = signingValue("SIGNING_KEYSTORE_BASE64", "SIGNING_KEYSTORE_BASE64", "storeFileBase64")
+    ?.replace(Regex("\\s+"), "")
+val releaseStorePassword = signingValue("SIGNING_KEYSTORE_PASSWORD", "SIGNING_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingValue("SIGNING_KEY_ALIAS", "SIGNING_KEY_ALIAS", "keyAlias")?.trim()
+val releaseKeyPassword = signingValue("SIGNING_KEY_PASSWORD", "SIGNING_KEY_PASSWORD", "keyPassword")
+val releaseStoreFile = when {
+    !releaseStoreFilePath.isNullOrBlank() -> {
+        val f = file(releaseStoreFilePath)
+        if (f.isAbsolute) f else rootProject.file(releaseStoreFilePath)
+    }
+    !releaseStoreBase64.isNullOrBlank() -> {
+        runCatching {
+            val decodedBytes = Base64.getDecoder().decode(releaseStoreBase64)
+            val target = rootProject.file("build/signing/release-keystore.jks")
+            target.parentFile?.mkdirs()
+            if (!target.isFile || !target.readBytes().contentEquals(decodedBytes)) {
+                target.writeBytes(decodedBytes)
+            }
+            target
+        }.getOrElse { e ->
+            logger.warn("Glance signing: failed to decode SIGNING_KEYSTORE_BASE64 (${e.message}); falling back to debug signing.")
+            null
+        }
+    }
+    else -> null
 }
 val hasReleaseSigning = releaseStoreFile != null &&
     releaseStoreFile.isFile &&

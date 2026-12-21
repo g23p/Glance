@@ -79,7 +79,7 @@ class TransitionBoundsRegistry {
     private var committedPredictiveBackEntryId: String? = null
 
     var hiddenImageKey by mutableStateOf<String?>(null)
-    var activeSharedPostId by mutableStateOf<String?>(null)
+    var activeSharedPostKey by mutableStateOf<String?>(null)
     var activeSharedArticleKey by mutableStateOf<String?>(null)
     var activeSharedCommentKey by mutableStateOf<String?>(null)
     var captureTrigger by mutableIntStateOf(0)
@@ -317,6 +317,14 @@ class TransitionBoundsRegistry {
 
 fun imageBoundsKey(image: WeiboImage): String =
     image.picId.ifBlank { image.thumbUrl.ifBlank { image.largeUrl } }
+
+fun postSharedBoundsKey(
+    ownerPostId: String,
+    targetPostId: String,
+    isDetailMode: Boolean,
+    isRetweeted: Boolean,
+): String =
+    "post_container_${if (isDetailMode) "d" else "l"}_${if (isRetweeted) "rt" else "m"}_${ownerPostId}_${targetPostId}"
 
 fun articleSharedBoundsKey(
     ownerPostId: String,

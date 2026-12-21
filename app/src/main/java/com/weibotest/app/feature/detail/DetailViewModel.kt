@@ -7,7 +7,9 @@ import com.weibotest.app.core.data.WeiboRepository
 import com.weibotest.app.core.model.WeiboComment
 import com.weibotest.app.core.model.WeiboPost
 import com.weibotest.app.core.model.WeiboUser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,11 +45,13 @@ class DetailViewModel(
         DetailUiState(
             post = initialPost,
             isLoadingPost = initialPost == null,
+            isLoadingComments = true,
         ),
     )
     val uiState: StateFlow<DetailUiState> = _uiState.asStateFlow()
 
     private val enterTransitionGate = CompletableDeferred<Unit>()
+    private var commentsJob: Job? = null
 
     init {
         if (initialPost == null) {
@@ -68,19 +72,21 @@ class DetailViewModel(
 
     private fun loadDetailAndComments() {
         viewModelScope.launch {
-            val prefetchedComments = initialPost?.let { cached ->
-                async {
-                    runCatching {
-                        repository.getComments(
-                            targetId = cached.id,
-                            authorUid = cached.author.id,
-                            flow = 0,
-                            fetchLevel = 0,
-                            maxId = "",
-                        )
+            val prefetchedComments = initialPost
+                ?.takeIf { it.id.isNotBlank() && it.author.id.isNotBlank() }
+                ?.let { cached ->
+                    async {
+                        runCatching {
+                            repository.getComments(
+                                targetId = cached.id,
+                                authorUid = cached.author.id,
+                                flow = 0,
+                                fetchLevel = 0,
+                                maxId = "",
+                            )
+                        }
                     }
                 }
-            }
             val detailResult = runCatching { repository.getPostDetail(postId) }
             awaitEnterTransitionReady()
 
@@ -117,18 +123,23 @@ class DetailViewModel(
                                 )
                             }
                         }
-                    }.onFailure {
-                        _uiState.update { it.copy(isLoadingComments = false) }
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        _uiState.update { state ->
+                            if (state.commentFlow != 0) state else state.copy(isLoadingComments = false)
+                        }
                     }
                 } else {
                     prefetchedComments?.cancel()
                     loadComments(resolvedPost.id, resolvedPost.author.id, refresh = true)
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 val fallback = _uiState.value.post
                 _uiState.update {
                     it.copy(
                         isLoadingPost = false,
+                        isLoadingComments = if (fallback == null) false else it.isLoadingComments,
                         errorMessage = if (fallback == null) err.message ?: "加载详情失败" else null,
                     )
                 }
@@ -147,8 +158,11 @@ class DetailViewModel(
                                 )
                             }
                         }
-                    }.onFailure {
-                        _uiState.update { it.copy(isLoadingComments = false) }
+                    }.onFailure { cErr ->
+                        if (cErr is CancellationException) throw cErr
+                        _uiState.update { state ->
+                            if (state.commentFlow != 0) state else state.copy(isLoadingComments = false)
+                        }
                     }
                 } else if (fallback != null) {
                     prefetchedComments?.cancel()
@@ -171,7 +185,16 @@ class DetailViewModel(
 
     fun switchCommentFlow(flow: Int) {
         if (_uiState.value.commentFlow == flow) return
-        _uiState.update { it.copy(commentFlow = flow) }
+        commentsJob?.cancel()
+        _uiState.update {
+            it.copy(
+                commentFlow = flow,
+                comments = emptyList(),
+                commentsNextCursor = "",
+                commentsHasMore = false,
+                isLoadingComments = true,
+            )
+        }
         val post = _uiState.value.post ?: return
         loadComments(post.id, post.author.id, refresh = true)
     }
@@ -184,18 +207,23 @@ class DetailViewModel(
     }
 
     private fun loadComments(targetId: String, authorUid: String, refresh: Boolean) {
-        viewModelScope.launch {
+        if (refresh) {
+            commentsJob?.cancel()
+        }
+        val requestedFlow = _uiState.value.commentFlow
+        val cursor = if (refresh) "" else _uiState.value.commentsNextCursor
+        commentsJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingComments = true) }
-            val cursor = if (refresh) "" else _uiState.value.commentsNextCursor
             runCatching {
                 repository.getComments(
                     targetId = targetId,
                     authorUid = authorUid,
-                    flow = _uiState.value.commentFlow,
+                    flow = requestedFlow,
                     fetchLevel = 0,
                     maxId = cursor,
                 )
             }.onSuccess { page ->
+                if (_uiState.value.commentFlow != requestedFlow) return@onSuccess
                 _uiState.update { state ->
                     val merged = if (refresh) {
                         page.comments
@@ -211,7 +239,9 @@ class DetailViewModel(
                         isLoadingComments = false,
                     )
                 }
-            }.onFailure {
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                if (_uiState.value.commentFlow != requestedFlow) return@onFailure
                 _uiState.update { it.copy(isLoadingComments = false) }
             }
         }

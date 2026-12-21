@@ -344,6 +344,18 @@ fun DetailScreen(
                                             sharedBoundsKey = commentKey,
                                         )
                                     }
+                                    if (state.isLoadingComments) {
+                                        item(key = "cmt_loading_more") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(16.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                CircularProgressIndicator()
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -368,7 +380,7 @@ fun DetailScreen(
                                         RepostItemRow(
                                             repost = repost,
                                             onPostClick = {
-                                                boundsRegistry?.activeSharedPostId = null
+                                                boundsRegistry?.activeSharedPostKey = null
                                                 boundsRegistry?.activeSharedArticleKey = null
                                                 boundsRegistry?.activeSharedCommentKey = null
                                                 onPostClick(repost)
@@ -674,7 +686,7 @@ internal fun CommentItemRow(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
-                                boundsRegistry?.activeSharedPostId = null
+                                boundsRegistry?.activeSharedPostKey = null
                                 boundsRegistry?.activeSharedArticleKey = null
                                 boundsRegistry?.activeSharedCommentKey = sharedBoundsKey
                                 onOpenSubComments()

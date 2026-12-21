@@ -164,6 +164,42 @@ class PredictiveBackTransformTest {
     }
 
     @Test
+    fun postSharedBoundsKeyDistinguishesMainRetweetOwnerAndMode() {
+        val mainA = postSharedBoundsKey(
+            ownerPostId = "A",
+            targetPostId = "A",
+            isDetailMode = false,
+            isRetweeted = false,
+        )
+        val retweetAInB = postSharedBoundsKey(
+            ownerPostId = "B",
+            targetPostId = "A",
+            isDetailMode = false,
+            isRetweeted = true,
+        )
+        val retweetAInC = postSharedBoundsKey(
+            ownerPostId = "C",
+            targetPostId = "A",
+            isDetailMode = false,
+            isRetweeted = true,
+        )
+        val detailRetweetAInB = postSharedBoundsKey(
+            ownerPostId = "B",
+            targetPostId = "A",
+            isDetailMode = true,
+            isRetweeted = true,
+        )
+
+        assertNotEquals(mainA, retweetAInB)
+        assertNotEquals(retweetAInB, retweetAInC)
+        assertNotEquals(retweetAInB, detailRetweetAInB)
+        assertTrue(mainA.endsWith("_A"))
+        assertTrue(retweetAInB.endsWith("_A"))
+        assertTrue(retweetAInC.endsWith("_A"))
+        assertTrue(detailRetweetAInB.endsWith("_A"))
+    }
+
+    @Test
     fun articleSharedBoundsKeyDistinguishesContextAndRetweetState() {
         val listMain = articleSharedBoundsKey(
             ownerPostId = "p1",

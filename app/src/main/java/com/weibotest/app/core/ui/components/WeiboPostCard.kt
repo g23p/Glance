@@ -125,15 +125,20 @@ fun WeiboPostCard(
     val boundsRegistry = LocalTransitionBoundsRegistry.current
     val sharedScope = LocalSharedTransitionScope.current
     val animScope = LocalNavAnimatedVisibilityScope.current
-    val isActiveSharedCard by remember(boundsRegistry, sharedScope, animScope, isDetailMode, post.id) {
+    val postSharedKey = postSharedBoundsKey(
+        ownerPostId = post.id,
+        targetPostId = post.id,
+        isDetailMode = isDetailMode,
+        isRetweeted = false,
+    )
+    val isActiveSharedCard by remember(boundsRegistry, sharedScope, animScope, isDetailMode, postSharedKey) {
         derivedStateOf {
             !isDetailMode &&
                 sharedScope != null &&
                 animScope != null &&
-                boundsRegistry?.activeSharedPostId == post.id
+                boundsRegistry?.activeSharedPostKey == postSharedKey
         }
     }
-    val postSharedKey = "post_container_${post.id}"
     val sharedModifier = if (isActiveSharedCard) {
         val exitHandOffMod = rememberExitBackHandOffModifier(postSharedKey, boundsRegistry)
         with(sharedScope!!) {
@@ -169,7 +174,7 @@ fun WeiboPostCard(
             .clickable(enabled = !isDetailMode) {
                 boundsRegistry?.activeSharedArticleKey = null
                 boundsRegistry?.activeSharedCommentKey = null
-                boundsRegistry?.activeSharedPostId = post.id
+                boundsRegistry?.activeSharedPostKey = postSharedKey
                 onPostClick(post)
             },
     ) {
@@ -348,6 +353,7 @@ fun WeiboPostCard(
         if (post.retweetedPost != null) {
             Spacer(modifier = Modifier.height(10.dp))
             RetweetedPostBox(
+                ownerPostId = post.id,
                 retweeted = post.retweetedPost,
                 isDetailMode = isDetailMode,
                 onClick = onPostClick,
@@ -421,6 +427,7 @@ private fun PostMetricBadge(
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun RetweetedPostBox(
+    ownerPostId: String,
     retweeted: WeiboPost,
     isDetailMode: Boolean,
     onClick: (WeiboPost) -> Unit,
@@ -435,14 +442,19 @@ private fun RetweetedPostBox(
     val boundsRegistry = LocalTransitionBoundsRegistry.current
     val sharedScope = LocalSharedTransitionScope.current
     val animScope = LocalNavAnimatedVisibilityScope.current
-    val isActiveRetweetShared by remember(boundsRegistry, sharedScope, animScope, retweeted.id) {
+    val retweetSharedKey = postSharedBoundsKey(
+        ownerPostId = ownerPostId,
+        targetPostId = retweeted.id,
+        isDetailMode = isDetailMode,
+        isRetweeted = true,
+    )
+    val isActiveRetweetShared by remember(boundsRegistry, sharedScope, animScope, retweetSharedKey) {
         derivedStateOf {
             sharedScope != null &&
                 animScope != null &&
-                boundsRegistry?.activeSharedPostId == retweeted.id
+                boundsRegistry?.activeSharedPostKey == retweetSharedKey
         }
     }
-    val retweetSharedKey = "post_container_${retweeted.id}"
     val sharedModifier = if (isActiveRetweetShared) {
         val exitHandOffMod = rememberExitBackHandOffModifier(retweetSharedKey, boundsRegistry)
         with(sharedScope!!) {
@@ -479,7 +491,7 @@ private fun RetweetedPostBox(
             .clickable {
                 boundsRegistry?.activeSharedArticleKey = null
                 boundsRegistry?.activeSharedCommentKey = null
-                boundsRegistry?.activeSharedPostId = retweeted.id
+                boundsRegistry?.activeSharedPostKey = retweetSharedKey
                 onClick(retweeted)
             },
     ) {
@@ -581,7 +593,7 @@ private fun RetweetedPostBox(
                 ArticlePreviewCard(
                     article = retweeted.article,
                     sharedKey = articleSharedBoundsKey(
-                        ownerPostId = retweeted.id,
+                        ownerPostId = ownerPostId,
                         isDetailMode = isDetailMode,
                         isRetweeted = true,
                         articleId = retweeted.article.articleId,
@@ -944,7 +956,7 @@ private fun ArticlePreviewCard(
             .fillMaxWidth()
             .then(sharedModifier)
             .clickable {
-                boundsRegistry?.activeSharedPostId = null
+                boundsRegistry?.activeSharedPostKey = null
                 boundsRegistry?.activeSharedCommentKey = null
                 boundsRegistry?.activeSharedArticleKey = sharedKey
                 onClick()

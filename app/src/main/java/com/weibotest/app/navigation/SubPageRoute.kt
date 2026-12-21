@@ -42,24 +42,26 @@ class AppNavigationActions(
 
     fun openPost(post: WeiboPost) {
         container.putCachedPost(post)
-        val isContainer = boundsRegistry?.activeSharedPostId == post.id
+        val sharedKey = boundsRegistry?.activeSharedPostKey
+            ?.takeIf { it.isNotBlank() && it.endsWith("_${post.id}") }
+            .orEmpty()
         boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
-        navController.navigate(RouteDetail(postId = post.id, isContainerTransform = isContainer))
+        navController.navigate(RouteDetail(postId = post.id, sharedKey = sharedKey))
     }
 
     private fun openPostById(idOrMblogid: String) {
         if (idOrMblogid.isBlank()) return
-        boundsRegistry?.activeSharedPostId = null
+        boundsRegistry?.activeSharedPostKey = null
         boundsRegistry?.activeSharedArticleKey = null
         boundsRegistry?.activeSharedCommentKey = null
         boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
-        navController.navigate(RouteDetail(postId = idOrMblogid, isContainerTransform = false))
+        navController.navigate(RouteDetail(postId = idOrMblogid, sharedKey = ""))
     }
 
     fun openSubComments(rootComment: WeiboComment, postAuthorUid: String, sharedKey: String) {
         if (rootComment.id.isBlank()) return
         container.putCachedComment(rootComment)
-        boundsRegistry?.activeSharedPostId = null
+        boundsRegistry?.activeSharedPostKey = null
         boundsRegistry?.activeSharedArticleKey = null
         boundsRegistry?.activeSharedCommentKey = sharedKey.takeIf { it.isNotBlank() }
         boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
@@ -146,7 +148,7 @@ class AppNavigationActions(
         when (val target = WeiboLinkRouter.resolveTarget(url)) {
             is WeiboLinkTarget.Post -> openPostById(target.idOrMblogid)
             is WeiboLinkTarget.Article -> {
-                boundsRegistry?.activeSharedPostId = null
+                boundsRegistry?.activeSharedPostKey = null
                 boundsRegistry?.activeSharedArticleKey = null
                 boundsRegistry?.activeSharedCommentKey = null
                 boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
