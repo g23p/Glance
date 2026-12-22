@@ -225,6 +225,7 @@ fun MediaGrid(
     onImageClick: (Int) -> Unit,
     modifier: Modifier = Modifier,
     maxVisibleCount: Int = 9,
+    boundsScope: String = "",
 ) {
     if (images.isEmpty()) return
 
@@ -240,6 +241,7 @@ fun MediaGrid(
             onClick = { onImageClick(0) },
             extraCount = 0,
             targetSizePx = MEDIA_GRID_SINGLE_TARGET_PX,
+            boundsScope = boundsScope,
             modifier = modifier
                 .layout { measurable, constraints ->
                     val maxWidthCapPx = 250.dp.roundToPx()
@@ -295,6 +297,7 @@ fun MediaGrid(
                         onClick = { onImageClick(globalIndex) },
                         extraCount = if (isLastVisible) overflowCount else 0,
                         targetSizePx = MEDIA_GRID_TILE_TARGET_PX,
+                        boundsScope = boundsScope,
                         modifier = Modifier
                             .weight(1f)
                             .aspectRatio(1f)
@@ -317,12 +320,14 @@ private fun MediaGridTile(
     extraCount: Int,
     targetSizePx: Int,
     modifier: Modifier = Modifier,
+    boundsScope: String = "",
 ) {
     val haptic = LocalHapticFeedback.current
     val mediaClient = LocalMediaOkHttpClient.current
     val onRequestSave = LocalOnRequestMediaSave.current
     val boundsRegistry = LocalTransitionBoundsRegistry.current
-    val boundsKey = remember(image.picId, image.thumbUrl, image.largeUrl) { imageBoundsKey(image) }
+    val rawImageKey = remember(image.picId, image.thumbUrl, image.largeUrl) { imageBoundsKey(image) }
+    val boundsKey = remember(rawImageKey, boundsScope) { scopedImageBoundsKey(image, boundsScope) }
 
     DisposableEffect(boundsRegistry, boundsKey) {
         onDispose {
@@ -331,9 +336,9 @@ private fun MediaGridTile(
     }
 
     val primaryUrl = image.thumbUrl.ifBlank { image.largeUrl }
-    val memKey = remember(image.picId, boundsKey, targetSizePx) {
+    val memKey = remember(image.picId, rawImageKey, targetSizePx) {
         image.picId.takeIf { it.isNotBlank() }?.let { "img_${it}_$targetSizePx" }
-            ?: boundsKey.takeIf { it.isNotBlank() }?.let { "img_${it}_$targetSizePx" }
+            ?: rawImageKey.takeIf { it.isNotBlank() }?.let { "img_${it}_$targetSizePx" }
     }
     val canSave = mediaClient != null &&
         onRequestSave != null &&
@@ -351,7 +356,10 @@ private fun MediaGridTile(
                 }
             }
             .combinedClickable(
-                onClick = onClick,
+                onClick = {
+                    boundsRegistry?.activeImageBoundsScope = boundsScope
+                    onClick()
+                },
                 onLongClick = if (canSave) {
                     {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)

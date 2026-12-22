@@ -1,8 +1,10 @@
 package com.weibotest.app.core.ui.components
 
+import android.content.Context
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -24,9 +26,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Poll
@@ -46,13 +50,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.BitmapImage
+import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
+import coil3.toBitmap
+import com.weibotest.app.core.model.RichTextParser
 import com.weibotest.app.core.model.WeiboArticleCard
 import com.weibotest.app.core.model.WeiboImage
 import com.weibotest.app.core.model.WeiboPost
@@ -67,40 +82,107 @@ private val CardCorner8 = RoundedCornerShape(8.dp)
 private val CardCorner6 = RoundedCornerShape(6.dp)
 private val CardCorner3 = RoundedCornerShape(3.dp)
 
+internal fun resolveCachedAvatarBitmap(context: Context, user: WeiboUser): ImageBitmap? {
+    val memCache = SingletonImageLoader.get(context).memoryCache ?: return null
+    val candidateKeys = buildList {
+        if (user.id.isNotBlank()) add("avatar_${user.id}")
+        if (user.avatarUrl.isNotBlank()) add(user.avatarUrl)
+    }
+    for (key in candidateKeys) {
+        val entry = memCache[MemoryCache.Key(key)]
+            ?: memCache.keys.firstOrNull { it.key == key }?.let { memCache[it] }
+            ?: continue
+        val img = entry.image
+        if (img is BitmapImage) {
+            return img.bitmap.asImageBitmap()
+        }
+        val converted = runCatching { img.toBitmap().asImageBitmap() }.getOrNull()
+        if (converted != null) return converted
+    }
+    return null
+}
+
 @Composable
 fun WeiboAvatar(
     user: WeiboUser,
     sizeDp: Int = 40,
     onClick: (() -> Unit)? = null,
+    sharedAvatarKey: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    val clickableMod = if (onClick != null) modifier.clickable(onClick = onClick) else modifier
-    if (user.avatarUrl.isBlank()) {
-        Box(
-            modifier = clickableMod
-                .size(sizeDp.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = user.screenName.take(1).ifBlank { "微" },
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                fontWeight = FontWeight.SemiBold,
+    val boundsRegistry = LocalTransitionBoundsRegistry.current
+    val navEntryId = LocalNavEntryId.current
+    val isHiddenForFlight by remember(boundsRegistry, sharedAvatarKey) {
+        derivedStateOf { boundsRegistry?.isAvatarHidden(sharedAvatarKey) == true }
+    }
+    val boundsMod = if (!sharedAvatarKey.isNullOrBlank()) {
+        Modifier
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    boundsRegistry?.registerAvatarBounds(
+                        key = sharedAvatarKey,
+                        entryId = navEntryId,
+                        rect = coords.boundsInWindow(),
+                    )
+                }
+            }
+            .graphicsLayer {
+                alpha = if (isHiddenForFlight) 0f else 1f
+            }
+    } else {
+        Modifier
+    }
+    val avatarBoxModifier = modifier
+        .size(sizeDp.dp)
+        .then(boundsMod)
+        .clip(CircleShape)
+        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+
+    Box(
+        modifier = avatarBoxModifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        if (user.avatarUrl.isBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = user.screenName.take(1).ifBlank { "微" },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        } else {
+            val context = LocalContext.current
+            val cachedBitmap = remember(user.id, user.avatarUrl, context) {
+                resolveCachedAvatarBitmap(context, user)
+            }
+            if (cachedBitmap != null) {
+                Image(
+                    bitmap = cachedBitmap,
+                    contentDescription = user.screenName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            WeiboNetworkImage(
+                url = user.avatarUrl,
+                contentDescription = user.screenName,
+                targetSizePx = 256,
+                memoryCacheKey = user.id.takeIf { it.isNotBlank() }?.let { "avatar_$it" },
+                diskCacheKey = stableSinaDiskCacheKey(user.avatarUrl),
+                placeholderColor = if (cachedBitmap != null) {
+                    Color.Transparent
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                modifier = Modifier.fillMaxSize(),
             )
         }
-    } else {
-        WeiboNetworkImage(
-            url = user.avatarUrl,
-            contentDescription = user.screenName,
-            targetSizePx = 128,
-            memoryCacheKey = user.id.takeIf { it.isNotBlank() }?.let { "avatar_$it" },
-            diskCacheKey = stableSinaDiskCacheKey(user.avatarUrl),
-            modifier = clickableMod
-                .size(sizeDp.dp)
-                .clip(CircleShape),
-        )
     }
 }
 
@@ -125,6 +207,21 @@ fun WeiboPostCard(
     val boundsRegistry = LocalTransitionBoundsRegistry.current
     val sharedScope = LocalSharedTransitionScope.current
     val animScope = LocalNavAnimatedVisibilityScope.current
+    val navEntryId = LocalNavEntryId.current
+    val authorAvatarKey = post.author.id.takeIf { it.isNotBlank() }?.let { uid ->
+        avatarSharedBoundsKey(
+            scopeTag = navEntryId.ifBlank { if (isDetailMode) "pd" else "pl" },
+            ownerId = "p_${post.id}",
+            uid = uid,
+        )
+    }
+    val openAuthorWithAvatar = {
+        boundsRegistry?.activeSharedPostKey = null
+        boundsRegistry?.activeSharedArticleKey = null
+        boundsRegistry?.activeSharedCommentKey = null
+        boundsRegistry?.activeSharedAvatarKey = authorAvatarKey
+        onAuthorClick(post.author)
+    }
     val postSharedKey = postSharedBoundsKey(
         ownerPostId = post.id,
         targetPostId = post.id,
@@ -174,6 +271,7 @@ fun WeiboPostCard(
             .clickable(enabled = !isDetailMode) {
                 boundsRegistry?.activeSharedArticleKey = null
                 boundsRegistry?.activeSharedCommentKey = null
+                boundsRegistry?.activeSharedAvatarKey = null
                 boundsRegistry?.activeSharedPostKey = postSharedKey
                 onPostClick(post)
             },
@@ -192,7 +290,8 @@ fun WeiboPostCard(
             WeiboAvatar(
                 user = post.author,
                 sizeDp = 42,
-                onClick = { onAuthorClick(post.author) },
+                onClick = openAuthorWithAvatar,
+                sharedAvatarKey = authorAvatarKey,
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -207,7 +306,7 @@ fun WeiboPostCard(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { onAuthorClick(post.author) },
+                        modifier = Modifier.clickable(onClick = openAuthorWithAvatar),
                     )
                     if (post.author.verified) {
                         Icon(
@@ -314,6 +413,7 @@ fun WeiboPostCard(
             MediaGrid(
                 images = post.images,
                 maxVisibleCount = if (isDetailMode) Int.MAX_VALUE else 9,
+                boundsScope = "${navEntryId.ifBlank { if (isDetailMode) "d" else "l" }}_m_${post.id}",
                 onImageClick = { idx -> onImageClick(post.images, idx) },
             )
         }
@@ -331,7 +431,10 @@ fun WeiboPostCard(
         // Vote card
         if (post.vote != null) {
             Spacer(modifier = Modifier.height(10.dp))
-            VoteCard(vote = post.vote)
+            VoteCard(
+                vote = post.vote,
+                onOpenVotePage = onLinkClick,
+            )
         }
 
         // Article card
@@ -442,6 +545,7 @@ private fun RetweetedPostBox(
     val boundsRegistry = LocalTransitionBoundsRegistry.current
     val sharedScope = LocalSharedTransitionScope.current
     val animScope = LocalNavAnimatedVisibilityScope.current
+    val navEntryId = LocalNavEntryId.current
     val retweetSharedKey = postSharedBoundsKey(
         ownerPostId = ownerPostId,
         targetPostId = retweeted.id,
@@ -491,6 +595,7 @@ private fun RetweetedPostBox(
             .clickable {
                 boundsRegistry?.activeSharedArticleKey = null
                 boundsRegistry?.activeSharedCommentKey = null
+                boundsRegistry?.activeSharedAvatarKey = null
                 boundsRegistry?.activeSharedPostKey = retweetSharedKey
                 onClick(retweeted)
             },
@@ -523,7 +628,10 @@ private fun RetweetedPostBox(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { onAuthorClick(retweeted.author) },
+                        modifier = Modifier.clickable {
+                            boundsRegistry?.activeSharedAvatarKey = null
+                            onAuthorClick(retweeted.author)
+                        },
                     )
                     if (retweeted.createdAtDisplay.isNotBlank()) {
                         Text(
@@ -577,6 +685,7 @@ private fun RetweetedPostBox(
                 MediaGrid(
                     images = retweeted.images,
                     maxVisibleCount = if (isDetailMode) Int.MAX_VALUE else 9,
+                    boundsScope = "${navEntryId.ifBlank { if (isDetailMode) "d" else "l" }}_rt_${ownerPostId}_${retweeted.id}",
                     onImageClick = { idx -> onImageClick(retweeted.images, idx) },
                 )
             }
@@ -586,6 +695,13 @@ private fun RetweetedPostBox(
                 VideoMediaSection(
                     videos = retweetedVideos,
                     onVideoClick = { video -> onVideoClick(retweeted, video) },
+                )
+            }
+            if (retweeted.vote != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                VoteCard(
+                    vote = retweeted.vote,
+                    onOpenVotePage = onLinkClick,
                 )
             }
             if (retweeted.article != null) {
@@ -606,7 +722,7 @@ private fun RetweetedPostBox(
 }
 
 @Composable
-private fun VideoMediaSection(
+internal fun VideoMediaSection(
     videos: List<WeiboVideo>,
     onVideoClick: (WeiboVideo) -> Unit,
     modifier: Modifier = Modifier,
@@ -844,15 +960,102 @@ fun VideoPreviewCard(
 }
 
 @Composable
-private fun VoteCard(vote: WeiboVote) {
-    val totalVotes = vote.options.sumOf { it.votes }.coerceAtLeast(1)
+internal fun VoteCard(
+    vote: WeiboVote,
+    onOpenVotePage: (String) -> Unit = {},
+) {
+    val canOpenPage = vote.pageUrl.isNotBlank()
+    val sumVotes = vote.options.sumOf { it.votes }
+    val participantCount = maxOf(vote.totalParticipants, sumVotes)
+    val participantsLabel = vote.participantsText.ifBlank {
+        if (participantCount > 0) "共 ${RichTextParser.formatCompactCount(participantCount)} 人参与" else ""
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = CardCorner16,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CardCorner16)
+            .then(
+                if (canOpenPage) {
+                    Modifier.clickable { onOpenVotePage(vote.pageUrl) }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
+        if (vote.options.isEmpty()) {
+            val subtitle = buildList {
+                if (participantsLabel.isNotBlank()) add(participantsLabel)
+                if (vote.endTimeText.isNotBlank()) add(vote.endTimeText)
+            }.joinToString(" · ").ifBlank {
+                if (canOpenPage) "点击前往原投票页查看或参与" else "微博投票"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CardCorner12)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Poll,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = vote.title.ifBlank { "微博投票" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (canOpenPage) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = "查看原投票",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            return@Surface
+        }
+
+        val hasVoteRatios = vote.options.any { it.ratio >= 0f }
+        val hasVoteCounts = sumVotes > 0 || hasVoteRatios
+        val denom = sumVotes.coerceAtLeast(1)
+        val statusTag = when {
+            vote.isEnded -> "已结束"
+            vote.hasVoted -> "已投票"
+            vote.choiceCount > 1 -> "多选"
+            else -> ""
+        }
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -866,46 +1069,147 @@ private fun VoteCard(vote: WeiboVote) {
                     text = vote.title.ifBlank { "微博投票" },
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
                 )
+                if (statusTag.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.secondaryContainer, CardCorner6)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = statusTag,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(10.dp))
             vote.options.forEach { option ->
-                val ratio = option.votes.toFloat() / totalVotes.toFloat()
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                if (hasVoteCounts) {
+                    val ratio = if (sumVotes > 0) {
+                        option.votes.toFloat() / denom.toFloat()
+                    } else {
+                        option.ratio.coerceIn(0f, 1f)
+                    }
+                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = option.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = if (option.voted) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (option.voted) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "已选",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${(ratio * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { ratio.coerceIn(0f, 1f) },
+                            color = if (option.voted) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CardCorner3),
+                        )
+                    }
+                } else {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .clip(CardCorner8)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
                             text = option.title,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (option.voted) FontWeight.SemiBold else FontWeight.Normal,
                             modifier = Modifier.weight(1f),
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "${(ratio * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        if (option.voted) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "已选",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { ratio.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(CardCorner3),
-                    )
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "共 ${vote.totalParticipants.coerceAtLeast(totalVotes)} 人参与 · 只读展示",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Spacer(modifier = Modifier.height(8.dp))
+            val footerMeta = buildList {
+                if (participantsLabel.isNotBlank()) add(participantsLabel)
+                if (vote.endTimeText.isNotBlank()) add(vote.endTimeText)
+                if (!canOpenPage) add("只读展示")
+            }.joinToString(" · ")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = footerMeta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (canOpenPage) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "原投票页",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -958,6 +1262,7 @@ private fun ArticlePreviewCard(
             .clickable {
                 boundsRegistry?.activeSharedPostKey = null
                 boundsRegistry?.activeSharedCommentKey = null
+                boundsRegistry?.activeSharedAvatarKey = null
                 boundsRegistry?.activeSharedArticleKey = sharedKey
                 onClick()
             },

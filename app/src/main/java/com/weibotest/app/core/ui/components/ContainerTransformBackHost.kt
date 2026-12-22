@@ -231,6 +231,7 @@ fun ContainerTransformPredictiveBackHost(
                 commitSwipeEdge = backSwipeEdge
                 commitTouchDeltaY = backTouchDeltaY
                 hasSharedAxisPredictiveCommit = true
+                boundsRegistry?.activeSharedAvatarKey = null
                 boundsRegistry?.markPredictiveBackCommit(entryId)
                 isCommittingBack = true
                 animScope.launch {

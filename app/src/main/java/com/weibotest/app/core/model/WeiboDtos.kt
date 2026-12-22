@@ -47,6 +47,10 @@ object TolerantPageInfoSerializer : TolerantNullableObjectSerializer<PageInfoDto
 object TolerantStatusSerializer : TolerantNullableObjectSerializer<StatusDto>({ StatusDto.serializer() })
 object TolerantMediaInfoSerializer : TolerantNullableObjectSerializer<MediaInfoDto>({ MediaInfoDto.serializer() })
 object TolerantVoteObjectSerializer : TolerantNullableObjectSerializer<VoteObjectDto>({ VoteObjectDto.serializer() })
+object FlexibleVoteOptionListSerializer : TolerantListSerializer<VoteOptionDto>({ VoteOptionDto.serializer() })
+object TolerantCardInfoSerializer : TolerantNullableObjectSerializer<CardInfoDto>({ CardInfoDto.serializer() })
+object FlexiblePageCardItemListSerializer : TolerantListSerializer<PageCardItemDto>({ PageCardItemDto.serializer() })
+object TolerantActionLogSerializer : TolerantNullableObjectSerializer<ActionLogDto>({ ActionLogDto.serializer() })
 object FlexibleUrlStructListSerializer : TolerantListSerializer<UrlStructDto>({ UrlStructDto.serializer() })
 object FlexiblePlaybackListSerializer : TolerantListSerializer<PlaybackItemDto>({ PlaybackItemDto.serializer() })
 object TolerantMixMediaInfoSerializer : TolerantNullableObjectSerializer<MixMediaInfoDto>({ MixMediaInfoDto.serializer() })
@@ -142,6 +146,18 @@ data class StatusDto(
     @SerialName("edit_count")
     @Serializable(with = FlexibleIntSerializer::class)
     val editCount: Int = 0,
+    @SerialName("edit_at")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val editAt: String = "",
+    @SerialName("is_vote")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isVote: Boolean = false,
+    @SerialName("vote_object")
+    @Serializable(with = TolerantVoteObjectSerializer::class)
+    val voteObject: VoteObjectDto? = null,
+    @SerialName("card_info")
+    @Serializable(with = TolerantCardInfoSerializer::class)
+    val cardInfo: CardInfoDto? = null,
     @Serializable(with = FlexibleBooleanSerializer::class)
     val isAd: Boolean = false,
     @Serializable(with = TolerantUserSerializer::class)
@@ -183,6 +199,23 @@ data class UrlStructDto(
     @Serializable(with = FlexiblePicInfosSerializer::class)
     val picInfos: Map<String, PicInfoDto> = emptyMap(),
     @SerialName("vip_gif") val vipGif: JsonElement? = null,
+    @SerialName("page_id")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val pageId: String = "",
+    @SerialName("object_id")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val objectId: String = "",
+    @SerialName("object_type")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val objectType: String = "",
+    @Serializable(with = TolerantActionLogSerializer::class)
+    val actionlog: ActionLogDto? = null,
+    @SerialName("vote_object")
+    @Serializable(with = TolerantVoteObjectSerializer::class)
+    val voteObject: VoteObjectDto? = null,
+    @SerialName("card_info")
+    @Serializable(with = TolerantCardInfoSerializer::class)
+    val cardInfo: CardInfoDto? = null,
 )
 
 @Serializable
@@ -275,6 +308,15 @@ data class PageInfoDto(
     @SerialName("page_url")
     @Serializable(with = FlexibleStringSerializer::class)
     val pageUrl: String = "",
+    @SerialName("page_desc")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val pageDesc: String = "",
+    @SerialName("h5_target_url")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val h5TargetUrl: String = "",
+    @SerialName("action_url")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val actionUrl: String = "",
     @Serializable(with = FlexibleStringSerializer::class)
     val content1: String = "",
     @Serializable(with = FlexibleStringSerializer::class)
@@ -285,6 +327,14 @@ data class PageInfoDto(
     @SerialName("vote_object")
     @Serializable(with = TolerantVoteObjectSerializer::class)
     val voteObject: VoteObjectDto? = null,
+    @SerialName("vote_info")
+    @Serializable(with = TolerantVoteObjectSerializer::class)
+    val voteInfo: VoteObjectDto? = null,
+    @SerialName("card_info")
+    @Serializable(with = TolerantCardInfoSerializer::class)
+    val cardInfo: CardInfoDto? = null,
+    @Serializable(with = FlexiblePageCardItemListSerializer::class)
+    val cards: List<PageCardItemDto> = emptyList(),
 )
 
 @Serializable
@@ -316,6 +366,9 @@ data class MediaInfoDto(
     @SerialName("playback_list")
     @Serializable(with = FlexiblePlaybackListSerializer::class)
     val playbackList: List<PlaybackItemDto> = emptyList(),
+    @SerialName("vote_object")
+    @Serializable(with = TolerantVoteObjectSerializer::class)
+    val voteObject: VoteObjectDto? = null,
 )
 
 @Serializable
@@ -340,30 +393,120 @@ data class PlayInfoDto(
 )
 
 @Serializable
+data class ActionLogDto(
+    @Serializable(with = FlexibleStringSerializer::class)
+    val oid: String = "",
+    @Serializable(with = FlexibleStringSerializer::class)
+    val ext: String = "",
+)
+
+@Serializable
+data class CardInfoDto(
+    @SerialName("card_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val cardType: Int = 0,
+    @SerialName("vote_object")
+    @Serializable(with = TolerantVoteObjectSerializer::class)
+    val voteObject: VoteObjectDto? = null,
+    @SerialName("vote_info")
+    @Serializable(with = TolerantVoteObjectSerializer::class)
+    val voteInfo: VoteObjectDto? = null,
+    @SerialName("page_title")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val pageTitle: String = "",
+    @SerialName("page_url")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val pageUrl: String = "",
+    @SerialName("h5_target_url")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val h5TargetUrl: String = "",
+)
+
+@Serializable
+data class PageCardItemDto(
+    @SerialName("card_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val cardType: Int = 0,
+    @SerialName("vote_object")
+    @Serializable(with = TolerantVoteObjectSerializer::class)
+    val voteObject: VoteObjectDto? = null,
+    @SerialName("vote_info")
+    @Serializable(with = TolerantVoteObjectSerializer::class)
+    val voteInfo: VoteObjectDto? = null,
+    @SerialName("card_info")
+    @Serializable(with = TolerantCardInfoSerializer::class)
+    val cardInfo: CardInfoDto? = null,
+)
+
+@Serializable
 data class VoteObjectDto(
+    @SerialName("id")
+    @JsonNames("vote_id", "object_id")
     @Serializable(with = FlexibleStringSerializer::class)
     val id: String = "",
+    @JsonNames("content", "name")
+    @Serializable(with = FlexibleStringSerializer::class)
     val title: String = "",
     @SerialName("part_num")
-    @Serializable(with = FlexibleIntSerializer::class)
-    val partNum: Int = 0,
+    @JsonNames("part_info", "total_count", "part_num_str", "vote_num")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val partNumRaw: String = "",
     @SerialName("end_time")
+    @JsonNames("expire_date")
     @Serializable(with = FlexibleLongSerializer::class)
     val endTime: Long = 0L,
+    @SerialName("end_time_desc")
+    @JsonNames("state_desc", "time_desc")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val endTimeDesc: String = "",
+    @SerialName("choice_cnt")
+    @JsonNames("max_select")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val choiceCnt: Int = 1,
+    @SerialName("is_multi_select")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isMultiSelect: Boolean = false,
+    @Serializable(with = FlexibleIntSerializer::class)
+    val state: Int = 0,
+    @SerialName("is_vote")
+    @JsonNames("is_voted", "voted")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isVoted: Boolean = false,
+    @SerialName("url")
+    @JsonNames("h5_url", "target_url")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val url: String = "",
     @SerialName("items")
-    @JsonNames("options")
+    @JsonNames("options", "vote_items", "vote_list")
+    @Serializable(with = FlexibleVoteOptionListSerializer::class)
     val items: List<VoteOptionDto> = emptyList(),
 )
 
 @Serializable
 data class VoteOptionDto(
+    @SerialName("id")
+    @JsonNames("item_id", "v_id")
     @Serializable(with = FlexibleStringSerializer::class)
     val id: String = "",
-    @JsonNames("title", "name")
+    @SerialName("content")
+    @JsonNames("title", "name", "text")
+    @Serializable(with = FlexibleStringSerializer::class)
     val content: String = "",
-    @JsonNames("count", "vote_num")
-    @Serializable(with = FlexibleIntSerializer::class)
-    val num: Int = 0,
+    @SerialName("num")
+    @JsonNames("count", "vote_num", "part_num")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val numRaw: String = "",
+    @SerialName("part_ratio")
+    @Serializable(with = FlexibleDoubleSerializer::class)
+    val partRatio: Double = -1.0,
+    @SerialName("selected")
+    @JsonNames("is_selected", "voted", "is_voted")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val selected: Boolean = false,
+    @SerialName("pic")
+    @JsonNames("pic_url", "img")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val picUrl: String = "",
 )
 
 @Serializable
@@ -560,14 +703,18 @@ data class SearchStatusesResponseDto(
     val ok: Int = 0,
     val statuses: List<StatusDto> = emptyList(),
     val data: SearchStatusesDataDto? = null,
-    @SerialName("total_number") val totalNumber: Int = 0,
+    @SerialName("total_number")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val totalNumber: Int = 0,
 )
 
 @Serializable
 data class SearchStatusesDataDto(
     val statuses: List<StatusDto> = emptyList(),
     val list: List<StatusDto> = emptyList(),
-    @SerialName("total_number") val totalNumber: Int = 0,
+    @SerialName("total_number")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val totalNumber: Int = 0,
 )
 
 @Serializable
@@ -575,13 +722,17 @@ data class SearchUsersResponseDto(
     val ok: Int = 0,
     val users: List<UserDto> = emptyList(),
     val data: SearchUsersDataDto? = null,
-    @SerialName("total_number") val totalNumber: Int = 0,
+    @SerialName("total_number")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val totalNumber: Int = 0,
 )
 
 @Serializable
 data class SearchUsersDataDto(
     val users: List<UserDto> = emptyList(),
-    @SerialName("total_number") val totalNumber: Int = 0,
+    @SerialName("total_number")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val totalNumber: Int = 0,
 )
 
 @Serializable
@@ -678,8 +829,12 @@ data class WaterFallDataDto(
 data class FriendsListResponseDto(
     val ok: Int = 0,
     val users: List<UserDto> = emptyList(),
-    @SerialName("total_number") val totalNumber: Int = 0,
-    @SerialName("next_cursor") val nextCursor: Int = 0,
+    @SerialName("total_number")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val totalNumber: Int = 0,
+    @SerialName("next_cursor")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val nextCursor: Int = 0,
 )
 
 @Serializable

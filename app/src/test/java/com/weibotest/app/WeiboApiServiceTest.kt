@@ -336,4 +336,58 @@ class WeiboApiServiceTest {
         )
         assertEquals("https://weibo.com/2213561393/RwEROvUsI", resolved)
     }
+
+    @Test
+    fun `getEditHistory parses statuses nested data statuses and direct data array`() = runTest {
+        val itemJson = """{"idstr":"5001","text":"版本内容","created_at":"Mon Dec 15 20:00:00 +0800 2026","edit_at":"Mon Dec 15 20:10:00 +0800 2026","user":{"idstr":"10","screen_name":"作者"}}"""
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":1,"statuses":[$itemJson]}"""))
+        val topLevel = service.getEditHistory("5001", page = 1)
+        val req = server.takeRequest()
+        assertTrue(req.path.orEmpty().contains("/ajax/statuses/editHistory?mid=5001&page=1"))
+        assertTrue(req.getHeader("Referer").orEmpty().endsWith("/detail/5001"))
+        assertEquals(1, topLevel.size)
+        assertTrue(topLevel[0].editedAtDisplay.isNotBlank())
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":1,"data":{"statuses":[$itemJson]}}"""))
+        assertEquals(1, service.getEditHistory("5001", page = 1).size)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":1,"data":[$itemJson]}"""))
+        assertEquals(1, service.getEditHistory("5001", page = 1).size)
+    }
+
+    @Test
+    fun `friends searchStatuses and searchUsers pass page params and accept string totals`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":1,"users":[{"idstr":"u2","screen_name":"B"}],"total_number":"50","next_cursor":"20"}"""),
+        )
+        val fans = service.getFriendsList("123", page = 2, fans = true)
+        val fansReq = server.takeRequest()
+        assertTrue(fansReq.path.orEmpty().contains("page=2"))
+        assertTrue(fansReq.path.orEmpty().contains("relate=fans"))
+        assertEquals(1, fans.size)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":1,"statuses":[{"idstr":"s2","text":"hi","user":{"idstr":"u1","screen_name":"A"}}],"total_number":"99"}"""),
+        )
+        val statuses = service.searchStatuses("compose", page = 3, onlyFollowing = true, onlyOriginal = false)
+        val statusReq = server.takeRequest()
+        assertTrue(statusReq.path.orEmpty().contains("page=3"))
+        assertTrue(statusReq.path.orEmpty().contains("atten=1"))
+        assertEquals(1, statuses.size)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":1,"users":[{"idstr":"u3","screen_name":"C"}],"total_number":"42"}"""),
+        )
+        val users = service.searchUsers("compose", page = 2)
+        val userReq = server.takeRequest()
+        assertTrue(userReq.path.orEmpty().contains("page=2"))
+        assertEquals(1, users.size)
+    }
 }

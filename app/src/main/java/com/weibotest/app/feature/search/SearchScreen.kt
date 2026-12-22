@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -40,8 +41,12 @@ import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -56,8 +61,11 @@ import com.weibotest.app.core.model.WeiboImage
 import com.weibotest.app.core.model.WeiboPost
 import com.weibotest.app.core.model.WeiboUser
 import com.weibotest.app.core.model.WeiboVideo
+import com.weibotest.app.core.ui.components.LocalNavEntryId
+import com.weibotest.app.core.ui.components.LocalTransitionBoundsRegistry
 import com.weibotest.app.core.ui.components.WeiboAvatar
 import com.weibotest.app.core.ui.components.WeiboPostCard
+import com.weibotest.app.core.ui.components.avatarSharedBoundsKey
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,6 +84,68 @@ fun SearchScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val boundsRegistry = LocalTransitionBoundsRegistry.current
+    val statusListState = rememberLazyListState()
+    val userListState = rememberLazyListState()
+
+    LaunchedEffect(state.submittedQuery, state.onlyFollowing, state.onlyOriginal) {
+        if (state.submittedQuery.isNotBlank()) {
+            statusListState.scrollToItem(0)
+        }
+    }
+    LaunchedEffect(state.submittedQuery) {
+        if (state.submittedQuery.isNotBlank()) {
+            userListState.scrollToItem(0)
+        }
+    }
+
+    val shouldLoadMoreStatuses by remember {
+        derivedStateOf {
+            val last = statusListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = statusListState.layoutInfo.totalItemsCount
+            total > 0 && last >= total - 3
+        }
+    }
+    LaunchedEffect(
+        state.selectedTab,
+        shouldLoadMoreStatuses,
+        state.hasMoreStatuses,
+        state.isLoadingMoreStatuses,
+        state.statusLoadMoreError,
+    ) {
+        if (state.selectedTab == 0 &&
+            shouldLoadMoreStatuses &&
+            state.hasMoreStatuses &&
+            !state.isLoadingMoreStatuses &&
+            state.statusLoadMoreError == null
+        ) {
+            viewModel.loadMoreStatuses()
+        }
+    }
+
+    val shouldLoadMoreUsers by remember {
+        derivedStateOf {
+            val last = userListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = userListState.layoutInfo.totalItemsCount
+            total > 0 && last >= total - 4
+        }
+    }
+    LaunchedEffect(
+        state.selectedTab,
+        shouldLoadMoreUsers,
+        state.hasMoreUsers,
+        state.isLoadingMoreUsers,
+        state.userLoadMoreError,
+    ) {
+        if (state.selectedTab == 1 &&
+            shouldLoadMoreUsers &&
+            state.hasMoreUsers &&
+            !state.isLoadingMoreUsers &&
+            state.userLoadMoreError == null
+        ) {
+            viewModel.loadMoreUsers()
+        }
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -144,6 +214,7 @@ fun SearchScreen(
                             },
                             leadingContent = { WeiboAvatar(user = user, sizeDp = 36) },
                             modifier = Modifier.clickable {
+                                boundsRegistry?.activeSharedAvatarKey = null
                                 viewModel.setSearchExpanded(false)
                                 onAuthorClick(user)
                             },
@@ -261,6 +332,7 @@ fun SearchScreen(
                         }
                     } else {
                         LazyColumn(
+                            state = statusListState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = bottomBarInset + navBarBottom + 16.dp),
                         ) {
@@ -277,6 +349,51 @@ fun SearchScreen(
                                     onLinkClick = onLinkClick,
                                 )
                             }
+                            item(key = "status_footer") {
+                                when {
+                                    state.isLoadingMoreStatuses -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(24.dp),
+                                                strokeWidth = 2.5.dp,
+                                            )
+                                        }
+                                    }
+
+                                    state.statusLoadMoreError != null -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            TextButton(onClick = viewModel::loadMoreStatuses) {
+                                                Text("加载失败，点击重试")
+                                            }
+                                        }
+                                    }
+
+                                    !state.hasMoreStatuses && state.statusResults.isNotEmpty() -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 16.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "没有更多了",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -291,11 +408,57 @@ fun SearchScreen(
                         }
                     } else {
                         LazyColumn(
+                            state = userListState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = bottomBarInset + navBarBottom + 16.dp),
                         ) {
-                            items(state.userResults, key = { it.id }) { user ->
+                            items(state.userResults, key = { it.id.ifBlank { it.screenName } }) { user ->
                                 SearchUserRow(user = user, onClick = { onAuthorClick(user) })
+                            }
+                            item(key = "user_footer") {
+                                when {
+                                    state.isLoadingMoreUsers -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(24.dp),
+                                                strokeWidth = 2.5.dp,
+                                            )
+                                        }
+                                    }
+
+                                    state.userLoadMoreError != null -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            TextButton(onClick = viewModel::loadMoreUsers) {
+                                                Text("加载失败，点击重试")
+                                            }
+                                        }
+                                    }
+
+                                    !state.hasMoreUsers && state.userResults.isNotEmpty() -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 16.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "没有更多了",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -372,14 +535,33 @@ private fun SearchUserRow(
     user: WeiboUser,
     onClick: () -> Unit,
 ) {
+    val boundsRegistry = LocalTransitionBoundsRegistry.current
+    val navEntryId = LocalNavEntryId.current
+    val searchAvatarKey = user.id.takeIf { it.isNotBlank() }?.let { uid ->
+        avatarSharedBoundsKey(
+            scopeTag = navEntryId.ifBlank { "su" },
+            ownerId = "su_$uid",
+            uid = uid,
+        )
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable {
+                boundsRegistry?.activeSharedPostKey = null
+                boundsRegistry?.activeSharedArticleKey = null
+                boundsRegistry?.activeSharedCommentKey = null
+                boundsRegistry?.activeSharedAvatarKey = searchAvatarKey
+                onClick()
+            }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        WeiboAvatar(user = user, sizeDp = 46)
+        WeiboAvatar(
+            user = user,
+            sizeDp = 46,
+            sharedAvatarKey = searchAvatarKey,
+        )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(

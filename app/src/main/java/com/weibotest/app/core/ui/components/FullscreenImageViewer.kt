@@ -263,6 +263,7 @@ private fun captureCurrentFullscreenRects(
 fun FullscreenImageViewerDialog(
     images: List<WeiboImage>,
     initialIndex: Int,
+    boundsScope: String = "",
     originBoundsProvider: ((WeiboImage) -> Rect?)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -303,6 +304,7 @@ fun FullscreenImageViewerDialog(
         FullscreenImageViewer(
             images = images,
             initialIndex = initialIndex,
+            boundsScope = boundsScope,
             originBoundsProvider = originBoundsProvider,
             onDismiss = onDismiss,
         )
@@ -314,6 +316,7 @@ fun FullscreenImageViewerDialog(
 fun FullscreenImageViewer(
     images: List<WeiboImage>,
     initialIndex: Int,
+    boundsScope: String = "",
     originBoundsProvider: ((WeiboImage) -> Rect?)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -333,6 +336,7 @@ fun FullscreenImageViewer(
 
     fun resolveOrigin(image: WeiboImage): Rect? =
         originBoundsProvider?.invoke(image)
+            ?: boundsRegistry?.getImageBounds(scopedImageBoundsKey(image, boundsScope))
             ?: boundsRegistry?.getImageBounds(imageBoundsKey(image))
 
     val initialSafeIndex = initialIndex.coerceIn(0, images.lastIndex)
@@ -411,16 +415,16 @@ fun FullscreenImageViewer(
     )
 
     // Hide the active source thumbnail immediately so there is no ghost duplicate during flight or viewing
-    DisposableEffect(boundsRegistry, images) {
-        boundsRegistry?.hiddenImageKey = imageBoundsKey(images[initialSafeIndex])
+    DisposableEffect(boundsRegistry, images, boundsScope) {
+        boundsRegistry?.hiddenImageKey = scopedImageBoundsKey(images[initialSafeIndex], boundsScope)
         onDispose {
             boundsRegistry?.hiddenImageKey = null
         }
     }
 
-    LaunchedEffect(pagerState.currentPage, boundsRegistry, images) {
+    LaunchedEffect(pagerState.currentPage, boundsRegistry, images, boundsScope) {
         val current = images[pagerState.currentPage.coerceIn(0, images.lastIndex)]
-        boundsRegistry?.hiddenImageKey = imageBoundsKey(current)
+        boundsRegistry?.hiddenImageKey = scopedImageBoundsKey(current, boundsScope)
     }
 
     // Ensure status bar icons stay white over the pure-black viewer even in light mode

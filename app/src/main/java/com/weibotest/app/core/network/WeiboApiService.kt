@@ -8,7 +8,6 @@ import com.weibotest.app.core.model.CommentsResponseDto
 import com.weibotest.app.core.model.DtoMappers
 import com.weibotest.app.core.model.DtoMappers.toChannels
 import com.weibotest.app.core.model.DtoMappers.toDomain
-import com.weibotest.app.core.model.EditHistoryResponseDto
 import com.weibotest.app.core.model.FavoritesResponseDto
 import com.weibotest.app.core.model.FeedChannel
 import com.weibotest.app.core.model.FeedPage
@@ -236,9 +235,27 @@ class WeiboApiService(
             .addQueryParameter("mid", mid)
             .addQueryParameter("page", page.toString())
             .build()
-        val request = Request.Builder().url(url).get().build()
-        val dto = executeJson<EditHistoryResponseDto>(request)
-        return dto.statuses.map { it.toDomain() }
+        val request = Request.Builder()
+            .url(url)
+            .header("Referer", "$rootUrl/detail/$mid")
+            .get()
+            .build()
+        val rootObj = executeJson<JsonObject>(request)
+        val rawStatuses = (rootObj["statuses"] as? JsonArray)
+            ?: ((rootObj["data"] as? JsonObject)?.get("statuses") as? JsonArray)
+            ?: (rootObj["data"] as? JsonArray)
+            ?: JsonArray(emptyList())
+        val decoded = ArrayList<StatusDto>(rawStatuses.size)
+        var firstError: Throwable? = null
+        rawStatuses.forEach { elem ->
+            runCatching { WeiboJson.decodeFromJsonElement<StatusDto>(elem) }
+                .onSuccess { decoded += it }
+                .onFailure { if (firstError == null) firstError = it }
+        }
+        if (rawStatuses.isNotEmpty() && decoded.isEmpty()) {
+            throw WeiboApiException.ParseError("编辑历史解析失败：${firstError?.message}", firstError)
+        }
+        return decoded.map { it.toDomain() }
     }
 
     suspend fun getRepostTimeline(idOrMblogid: String, page: Int = 1): List<WeiboPost> {

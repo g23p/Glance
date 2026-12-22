@@ -22,6 +22,7 @@ data class SubCommentsUiState(
     val isLoading: Boolean = true,
     val isLoadingMore: Boolean = false,
     val errorMessage: String? = null,
+    val postAuthorUid: String = "",
 )
 
 class SubCommentsViewModel(
@@ -39,6 +40,7 @@ class SubCommentsViewModel(
                 ?: initialRoot?.subComments?.size
                 ?: 0,
             isLoading = true,
+            postAuthorUid = postAuthorUid,
         ),
     )
     val uiState: StateFlow<SubCommentsUiState> = _uiState.asStateFlow()

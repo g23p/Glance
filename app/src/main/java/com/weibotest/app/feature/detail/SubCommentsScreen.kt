@@ -159,6 +159,7 @@ fun SubCommentsScreen(
                             onLinkClick = onLinkClick,
                             onOpenSubComments = {},
                             onImageTap = onImageClick,
+                            postAuthorUid = state.postAuthorUid,
                         )
                     }
                 }
@@ -239,6 +240,7 @@ fun SubCommentsScreen(
                                 onOpenSubComments = {},
                                 onImageTap = onImageClick,
                                 isSubLevel = true,
+                                postAuthorUid = state.postAuthorUid,
                             )
                         }
                     }

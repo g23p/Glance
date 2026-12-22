@@ -8,6 +8,7 @@ import com.weibotest.app.core.data.ThemePreferences
 import com.weibotest.app.core.data.WeiboRepository
 import com.weibotest.app.core.model.WeiboComment
 import com.weibotest.app.core.model.WeiboPost
+import com.weibotest.app.core.model.WeiboUser
 import com.weibotest.app.core.network.CookieStore
 import com.weibotest.app.core.network.CookieStoreAdapter
 import com.weibotest.app.core.network.MediaHeadersInterceptor
@@ -60,6 +61,12 @@ class AppContainer(context: Context) {
         }
     }
 
+    private val userCache = object : LinkedHashMap<String, WeiboUser>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WeiboUser>?): Boolean {
+            return size > 64
+        }
+    }
+
     fun putCachedPost(post: WeiboPost) {
         synchronized(postCache) {
             postCache[post.id] = post
@@ -90,12 +97,39 @@ class AppContainer(context: Context) {
         return synchronized(commentCache) { commentCache[commentId] }
     }
 
+    fun putCachedUser(user: WeiboUser) {
+        if (user.id.isBlank() && user.screenName.isBlank()) return
+        synchronized(userCache) {
+            if (user.id.isNotBlank()) {
+                userCache["uid:${user.id}"] = user
+            }
+            if (user.screenName.isNotBlank()) {
+                userCache["name:${user.screenName}"] = user
+            }
+        }
+    }
+
+    fun getCachedUser(uid: String, screenName: String): WeiboUser? {
+        return synchronized(userCache) {
+            if (uid.isNotBlank()) {
+                userCache["uid:$uid"]
+            } else if (screenName.isNotBlank()) {
+                userCache["name:$screenName"]
+            } else {
+                null
+            }
+        }
+    }
+
     fun clearPostCache() {
         synchronized(postCache) {
             postCache.clear()
         }
         synchronized(commentCache) {
             commentCache.clear()
+        }
+        synchronized(userCache) {
+            userCache.clear()
         }
     }
 

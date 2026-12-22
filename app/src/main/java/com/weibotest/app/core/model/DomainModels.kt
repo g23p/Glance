@@ -85,6 +85,9 @@ data class WeiboVoteOption(
     val id: String,
     val title: String,
     val votes: Int,
+    val voted: Boolean = false,
+    val picUrl: String = "",
+    val ratio: Float = -1f,
 )
 
 @Immutable
@@ -94,6 +97,12 @@ data class WeiboVote(
     val title: String,
     val totalParticipants: Int,
     val options: List<WeiboVoteOption>,
+    val pageUrl: String = "",
+    val participantsText: String = "",
+    val endTimeText: String = "",
+    val choiceCount: Int = 1,
+    val isEnded: Boolean = false,
+    val hasVoted: Boolean = false,
 )
 
 @Immutable
@@ -124,6 +133,7 @@ data class WeiboPost(
     val commentsCount: Int,
     val attitudesCount: Int,
     val editCount: Int = 0,
+    val editedAtDisplay: String = "",
     val favorited: Boolean = false,
     val liked: Boolean = false,
     val images: List<WeiboImage> = emptyList(),

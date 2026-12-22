@@ -65,6 +65,27 @@ data class ExitTopInsetHandOff(
     val fraction: Animatable<Float, AnimationVector1D>,
 )
 
+private data class AvatarBoundsEntry(
+    val entryId: String,
+    val rect: Rect,
+)
+
+private data class FrozenAvatarOrigin(
+    val entryId: String,
+    val rect: Rect,
+    val rootWidthPx: Float,
+)
+
+data class AvatarHeroFlight(
+    val flightId: Long,
+    val sourceBoundsKey: String,
+    val targetBoundsKey: String,
+    val bitmap: ImageBitmap,
+    val startRect: Rect,
+    val endRect: Rect,
+    val isEntering: Boolean,
+)
+
 /**
  * Coordinates visible image tiles in window space, gates which single post/article card
  * participates in Compose [SharedTransitionScope.sharedBounds] container transforms,
@@ -73,15 +94,23 @@ data class ExitTopInsetHandOff(
 @Stable
 class TransitionBoundsRegistry {
     private val imageBounds = HashMap<String, Rect>()
+    private val avatarBounds = HashMap<String, AvatarBoundsEntry>()
+    private val frozenAvatarOrigins = HashMap<String, FrozenAvatarOrigin>()
     private val backdropSnapshots = HashMap<String, BackdropSnapshot>()
     private val pendingBackdropLayers = HashMap<String, PendingBackdropLayer>()
     private var pendingCaptureEntryId: String? = null
     private var committedPredictiveBackEntryId: String? = null
 
     var hiddenImageKey by mutableStateOf<String?>(null)
+    var hiddenAvatarSourceKey by mutableStateOf<String?>(null)
+        private set
+    var hiddenAvatarTargetKey by mutableStateOf<String?>(null)
+        private set
     var activeSharedPostKey by mutableStateOf<String?>(null)
     var activeSharedArticleKey by mutableStateOf<String?>(null)
     var activeSharedCommentKey by mutableStateOf<String?>(null)
+    var activeSharedAvatarKey by mutableStateOf<String?>(null)
+    var activeImageBoundsScope: String = ""
     var captureTrigger by mutableIntStateOf(0)
         private set
     var backdropVersion by mutableIntStateOf(0)
@@ -103,6 +132,79 @@ class TransitionBoundsRegistry {
     }
 
     fun getImageBounds(key: String): Rect? = if (key.isBlank()) null else imageBounds[key]
+
+    fun consumeActiveImageBoundsScope(): String =
+        activeImageBoundsScope.also { activeImageBoundsScope = "" }
+
+    fun registerAvatarBounds(key: String, entryId: String, rect: Rect) {
+        if (key.isNotBlank() && !rect.isEmpty) {
+            avatarBounds[key] = AvatarBoundsEntry(entryId = entryId, rect = rect)
+        }
+    }
+
+    fun getAvatarBounds(key: String): Rect? = if (key.isBlank()) null else avatarBounds[key]?.rect
+
+    fun saveFrozenAvatarOrigin(
+        targetKey: String,
+        sourceEntryId: String,
+        rect: Rect,
+        rootWidthPx: Float,
+    ) {
+        if (targetKey.isNotBlank() && !rect.isEmpty) {
+            frozenAvatarOrigins[targetKey] = FrozenAvatarOrigin(
+                entryId = sourceEntryId,
+                rect = rect,
+                rootWidthPx = rootWidthPx,
+            )
+        }
+    }
+
+    fun getFrozenAvatarOrigin(targetKey: String, currentRootWidthPx: Float): Rect? {
+        if (targetKey.isBlank()) return null
+        val entry = frozenAvatarOrigins[targetKey] ?: return null
+        if (entry.rootWidthPx > 0f && currentRootWidthPx > 0f &&
+            kotlin.math.abs(entry.rootWidthPx - currentRootWidthPx) > 1f
+        ) {
+            return null
+        }
+        return entry.rect
+    }
+
+    fun pruneAvatarBounds(activeEntryIds: Set<String>) {
+        val iterator = avatarBounds.entries.iterator()
+        while (iterator.hasNext()) {
+            val (_, entry) = iterator.next()
+            if (entry.entryId.isNotBlank() && entry.entryId !in activeEntryIds) {
+                iterator.remove()
+            }
+        }
+        val frozenIterator = frozenAvatarOrigins.entries.iterator()
+        while (frozenIterator.hasNext()) {
+            val (_, entry) = frozenIterator.next()
+            if (entry.entryId.isNotBlank() && entry.entryId !in activeEntryIds) {
+                frozenIterator.remove()
+            }
+        }
+    }
+
+    fun clearAllAvatarBounds() {
+        avatarBounds.clear()
+        frozenAvatarOrigins.clear()
+        clearAvatarFlightHidden()
+    }
+
+    fun setAvatarFlightHidden(sourceKey: String?, targetKey: String?) {
+        hiddenAvatarSourceKey = sourceKey?.takeIf { it.isNotBlank() }
+        hiddenAvatarTargetKey = targetKey?.takeIf { it.isNotBlank() }
+    }
+
+    fun clearAvatarFlightHidden() {
+        hiddenAvatarSourceKey = null
+        hiddenAvatarTargetKey = null
+    }
+
+    fun isAvatarHidden(key: String?): Boolean =
+        !key.isNullOrBlank() && (key == hiddenAvatarSourceKey || key == hiddenAvatarTargetKey)
 
     fun requestBackdropCapture(entryId: String?) {
         if (!entryId.isNullOrBlank()) {
@@ -318,6 +420,12 @@ class TransitionBoundsRegistry {
 fun imageBoundsKey(image: WeiboImage): String =
     image.picId.ifBlank { image.thumbUrl.ifBlank { image.largeUrl } }
 
+fun scopedImageBoundsKey(image: WeiboImage, scope: String): String {
+    val base = imageBoundsKey(image)
+    if (base.isBlank()) return ""
+    return if (scope.isBlank()) base else "${scope}_$base"
+}
+
 fun postSharedBoundsKey(
     ownerPostId: String,
     targetPostId: String,
@@ -338,6 +446,38 @@ fun commentSharedBoundsKey(
     postId: String,
     commentId: String,
 ): String = "comment_container_${postId}_${commentId}"
+
+fun avatarSharedBoundsKey(
+    scopeTag: String,
+    ownerId: String,
+    uid: String,
+): String = "avatar_hero_${scopeTag}_${ownerId}_${uid}"
+
+fun profileTargetAvatarBoundsKey(sourceKey: String): String =
+    "profile_target_$sourceKey"
+
+internal fun computeProfileHeaderAvatarRect(
+    rootWidthPx: Float,
+    statusBarTopPx: Float,
+    topAppBarHeightPx: Float,
+    horizontalPaddingPx: Float,
+    topPaddingPx: Float,
+    avatarSizePx: Float,
+    isRtl: Boolean = false,
+): Rect {
+    val left = if (isRtl) {
+        (rootWidthPx - horizontalPaddingPx - avatarSizePx).coerceAtLeast(0f)
+    } else {
+        horizontalPaddingPx
+    }
+    val top = statusBarTopPx + topAppBarHeightPx + topPaddingPx
+    return Rect(
+        left = left,
+        top = top,
+        right = left + avatarSizePx,
+        bottom = top + avatarSizePx,
+    )
+}
 
 fun videoCoverMemoryKey(coverUrl: String): String =
     "vcover_${stableSinaDiskCacheKey(coverUrl)}"
@@ -492,11 +632,13 @@ internal fun computeTopAlignedPredictiveBackTranslationY(
 ): Float = transform.translationY + (1f - transform.scale) * hostHeightPx * 0.5f
 
 internal const val CONTAINER_TRANSFORM_DURATION_MS = 360
+internal const val AVATAR_HERO_DURATION_MS = 300
 internal val ContainerTransformEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
 internal const val SHARED_AXIS_Z_ENTER_DURATION_MS = 300
 internal const val SHARED_AXIS_Z_ENTER_FADE_MS = 180
 internal const val SHARED_AXIS_Z_POP_DURATION_MS = 240
+internal const val AVATAR_HERO_EXIT_DURATION_MS = SHARED_AXIS_Z_POP_DURATION_MS
 internal const val SHARED_AXIS_Z_POP_FADE_MS = 180
 internal const val SHARED_AXIS_Z_ENTER_INITIAL_SCALE = 0.92f
 internal const val SHARED_AXIS_Z_POP_EXIT_TARGET_SCALE = 0.90f
@@ -542,6 +684,13 @@ internal val SharedContainerExitTransition: ExitTransition =
 val PostContainerBoundsTransform = BoundsTransform { _, _ ->
     tween(durationMillis = CONTAINER_TRANSFORM_DURATION_MS, easing = ContainerTransformEasing)
 }
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+val AvatarHeroBoundsTransform = BoundsTransform { _, _ ->
+    tween(durationMillis = AVATAR_HERO_DURATION_MS, easing = ContainerTransformEasing)
+}
+
+val LocalNavEntryId = staticCompositionLocalOf { "" }
 
 val LocalTransitionBoundsRegistry = staticCompositionLocalOf<TransitionBoundsRegistry?> { null }
 

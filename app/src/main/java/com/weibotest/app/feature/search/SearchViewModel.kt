@@ -7,6 +7,7 @@ import com.weibotest.app.core.data.WeiboRepository
 import com.weibotest.app.core.model.HotSearchItem
 import com.weibotest.app.core.model.WeiboPost
 import com.weibotest.app.core.model.WeiboUser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,7 +28,15 @@ data class SearchUiState(
     val onlyFollowing: Boolean = false,
     val onlyOriginal: Boolean = false,
     val statusResults: List<WeiboPost> = emptyList(),
+    val statusPage: Int = 1,
+    val isLoadingMoreStatuses: Boolean = false,
+    val hasMoreStatuses: Boolean = false,
+    val statusLoadMoreError: String? = null,
     val userResults: List<WeiboUser> = emptyList(),
+    val userPage: Int = 1,
+    val isLoadingMoreUsers: Boolean = false,
+    val hasMoreUsers: Boolean = false,
+    val userLoadMoreError: String? = null,
     val isSearching: Boolean = false,
     val errorMessage: String? = null,
 )
@@ -41,6 +50,10 @@ class SearchViewModel(
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
     private var suggestJob: Job? = null
+    private var searchJob: Job? = null
+    private var loadMoreJob: Job? = null
+    private var loadedStatusKey: String = ""
+    private var loadedUserKey: String = ""
 
     init {
         loadHotSearch()
@@ -90,15 +103,28 @@ class SearchViewModel(
     }
 
     fun clearSearch() {
+        searchJob?.cancel()
+        loadMoreJob?.cancel()
+        loadedStatusKey = ""
+        loadedUserKey = ""
         _uiState.update {
             it.copy(
                 query = "",
                 submittedQuery = "",
                 isSearchExpanded = false,
                 statusResults = emptyList(),
+                statusPage = 1,
+                isLoadingMoreStatuses = false,
+                hasMoreStatuses = false,
+                statusLoadMoreError = null,
                 userResults = emptyList(),
+                userPage = 1,
+                isLoadingMoreUsers = false,
+                hasMoreUsers = false,
+                userLoadMoreError = null,
                 suggestedQueries = emptyList(),
                 suggestedUsers = emptyList(),
+                isSearching = false,
                 errorMessage = null,
             )
         }
@@ -107,6 +133,17 @@ class SearchViewModel(
     fun submitSearch(rawQuery: String = _uiState.value.query) {
         val q = rawQuery.trim()
         if (q.isEmpty()) return
+        searchJob?.cancel()
+        loadMoreJob?.cancel()
+        val prev = _uiState.value
+        val isNewQuery = q != prev.submittedQuery
+        if (isNewQuery) {
+            loadedStatusKey = ""
+            loadedUserKey = ""
+        }
+        val activeTab = prev.selectedTab
+        val onlyFollowing = prev.onlyFollowing
+        val onlyOriginal = prev.onlyOriginal
         _uiState.update {
             it.copy(
                 query = q,
@@ -114,21 +151,42 @@ class SearchViewModel(
                 isSearchExpanded = false,
                 isSearching = true,
                 errorMessage = null,
+                statusResults = if (isNewQuery) emptyList() else it.statusResults,
+                statusPage = if (activeTab == 0 || isNewQuery) 1 else it.statusPage,
+                isLoadingMoreStatuses = false,
+                hasMoreStatuses = if (activeTab == 0 || isNewQuery) false else it.hasMoreStatuses,
+                statusLoadMoreError = if (activeTab == 0 || isNewQuery) null else it.statusLoadMoreError,
+                userResults = if (isNewQuery) emptyList() else it.userResults,
+                userPage = if (activeTab == 1 || isNewQuery) 1 else it.userPage,
+                isLoadingMoreUsers = false,
+                hasMoreUsers = if (activeTab == 1 || isNewQuery) false else it.hasMoreUsers,
+                userLoadMoreError = if (activeTab == 1 || isNewQuery) null else it.userLoadMoreError,
             )
         }
-        viewModelScope.launch {
-            val state = _uiState.value
-            if (state.selectedTab == 0) {
+        searchJob = viewModelScope.launch {
+            if (activeTab == 0) {
                 runCatching {
                     repository.searchStatuses(
                         query = q,
                         page = 1,
-                        onlyFollowing = state.onlyFollowing,
-                        onlyOriginal = state.onlyOriginal,
+                        onlyFollowing = onlyFollowing,
+                        onlyOriginal = onlyOriginal,
                     )
                 }.onSuccess { posts ->
-                    _uiState.update { it.copy(statusResults = posts, isSearching = false) }
+                    val deduped = posts.distinctBy { it.id }
+                    loadedStatusKey = statusQueryKey(q, onlyFollowing, onlyOriginal)
+                    _uiState.update {
+                        it.copy(
+                            statusResults = deduped,
+                            statusPage = 1,
+                            isLoadingMoreStatuses = false,
+                            hasMoreStatuses = deduped.isNotEmpty(),
+                            statusLoadMoreError = null,
+                            isSearching = false,
+                        )
+                    }
                 }.onFailure { err ->
+                    if (err is CancellationException) throw err
                     _uiState.update {
                         it.copy(isSearching = false, errorMessage = err.message ?: "搜索失败")
                     }
@@ -137,8 +195,20 @@ class SearchViewModel(
                 runCatching {
                     repository.searchUsers(query = q, page = 1)
                 }.onSuccess { users ->
-                    _uiState.update { it.copy(userResults = users, isSearching = false) }
+                    val deduped = users.distinctBy(::userKey)
+                    loadedUserKey = q
+                    _uiState.update {
+                        it.copy(
+                            userResults = deduped,
+                            userPage = 1,
+                            isLoadingMoreUsers = false,
+                            hasMoreUsers = deduped.isNotEmpty(),
+                            userLoadMoreError = null,
+                            isSearching = false,
+                        )
+                    }
                 }.onFailure { err ->
+                    if (err is CancellationException) throw err
                     _uiState.update {
                         it.copy(isSearching = false, errorMessage = err.message ?: "搜索用户失败")
                     }
@@ -147,13 +217,115 @@ class SearchViewModel(
         }
     }
 
-    fun selectTab(tabIndex: Int) {
-        _uiState.update { it.copy(selectedTab = tabIndex) }
-        val q = _uiState.value.submittedQuery
-        if (q.isNotBlank()) {
-            submitSearch(q)
+    fun loadMoreStatuses() {
+        val state = _uiState.value
+        val q = state.submittedQuery
+        if (q.isBlank() || state.isSearching || state.isLoadingMoreStatuses || !state.hasMoreStatuses) return
+        val onlyFollowing = state.onlyFollowing
+        val onlyOriginal = state.onlyOriginal
+        val requestKey = statusQueryKey(q, onlyFollowing, onlyOriginal)
+        val nextPage = state.statusPage + 1
+        _uiState.update { it.copy(isLoadingMoreStatuses = true, statusLoadMoreError = null) }
+        loadMoreJob = viewModelScope.launch {
+            runCatching {
+                repository.searchStatuses(
+                    query = q,
+                    page = nextPage,
+                    onlyFollowing = onlyFollowing,
+                    onlyOriginal = onlyOriginal,
+                )
+            }.onSuccess { fetched ->
+                val cur = _uiState.value
+                if (statusQueryKey(cur.submittedQuery, cur.onlyFollowing, cur.onlyOriginal) != requestKey) {
+                    return@onSuccess
+                }
+                val existingIds = cur.statusResults.asSequence().map { it.id }.toHashSet()
+                val newPosts = fetched.filter { existingIds.add(it.id) }
+                _uiState.update {
+                    it.copy(
+                        statusResults = it.statusResults + newPosts,
+                        statusPage = nextPage,
+                        isLoadingMoreStatuses = false,
+                        hasMoreStatuses = newPosts.isNotEmpty(),
+                        statusLoadMoreError = null,
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update {
+                    it.copy(
+                        isLoadingMoreStatuses = false,
+                        statusLoadMoreError = err.message ?: "加载更多失败",
+                    )
+                }
+            }
         }
     }
+
+    fun loadMoreUsers() {
+        val state = _uiState.value
+        val q = state.submittedQuery
+        if (q.isBlank() || state.isSearching || state.isLoadingMoreUsers || !state.hasMoreUsers) return
+        val nextPage = state.userPage + 1
+        _uiState.update { it.copy(isLoadingMoreUsers = true, userLoadMoreError = null) }
+        loadMoreJob = viewModelScope.launch {
+            runCatching {
+                repository.searchUsers(query = q, page = nextPage)
+            }.onSuccess { fetched ->
+                val cur = _uiState.value
+                if (cur.submittedQuery != q) return@onSuccess
+                val existingKeys = cur.userResults.asSequence().map(::userKey).toHashSet()
+                val newUsers = fetched.filter { existingKeys.add(userKey(it)) }
+                _uiState.update {
+                    it.copy(
+                        userResults = it.userResults + newUsers,
+                        userPage = nextPage,
+                        isLoadingMoreUsers = false,
+                        hasMoreUsers = newUsers.isNotEmpty(),
+                        userLoadMoreError = null,
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update {
+                    it.copy(
+                        isLoadingMoreUsers = false,
+                        userLoadMoreError = err.message ?: "加载更多失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectTab(tabIndex: Int) {
+        if (_uiState.value.selectedTab == tabIndex) return
+        loadMoreJob?.cancel()
+        _uiState.update {
+            it.copy(
+                selectedTab = tabIndex,
+                isLoadingMoreStatuses = false,
+                isLoadingMoreUsers = false,
+                errorMessage = null,
+            )
+        }
+        val state = _uiState.value
+        val q = state.submittedQuery
+        if (q.isNotBlank()) {
+            val needsLoad = if (tabIndex == 0) {
+                loadedStatusKey != statusQueryKey(q, state.onlyFollowing, state.onlyOriginal)
+            } else {
+                loadedUserKey != q
+            }
+            if (needsLoad) {
+                submitSearch(q)
+            }
+        }
+    }
+
+    private fun statusQueryKey(query: String, onlyFollowing: Boolean, onlyOriginal: Boolean): String =
+        "$query|$onlyFollowing|$onlyOriginal"
+
+    private fun userKey(user: WeiboUser): String = user.id.ifBlank { user.screenName }
 
     fun toggleOnlyFollowing() {
         _uiState.update { it.copy(onlyFollowing = !it.onlyFollowing) }

@@ -86,9 +86,9 @@ class WeiboRepository(
         return detail.allVideos.firstOrNull()?.playUrl.orEmpty()
     }
 
-    suspend fun getEditHistory(mid: String): List<WeiboPost> {
-        if (isDemo) return emptyList()
-        return apiService.getEditHistory(mid)
+    suspend fun getEditHistory(mid: String, page: Int = 1): List<WeiboPost> {
+        if (isDemo) return if (page == 1) DemoWeiboData.getEditHistory(mid) else emptyList()
+        return apiService.getEditHistory(mid, page)
     }
 
     suspend fun getComments(
@@ -141,6 +141,7 @@ class WeiboRepository(
         onlyOriginal: Boolean = false,
     ): List<WeiboPost> {
         if (isDemo) {
+            if (page > 1) return emptyList()
             return DemoWeiboData.demoPosts.filter { post ->
                 val matchesQuery = post.rawText.contains(query, ignoreCase = true) ||
                     post.author.screenName.contains(query, ignoreCase = true) ||
@@ -155,6 +156,7 @@ class WeiboRepository(
 
     suspend fun searchUsers(query: String, page: Int = 1): List<WeiboUser> {
         if (isDemo) {
+            if (page > 1) return emptyList()
             return DemoWeiboData.demoUsers.filter {
                 it.screenName.contains(query, ignoreCase = true) ||
                     it.description.contains(query, ignoreCase = true)
@@ -195,7 +197,7 @@ class WeiboRepository(
     }
 
     suspend fun getFriendsList(uid: String, page: Int = 1, fans: Boolean): List<WeiboUser> {
-        if (isDemo) return DemoWeiboData.demoUsers
+        if (isDemo) return if (page > 1) emptyList() else DemoWeiboData.demoUsers
         return apiService.getFriendsList(uid, page, fans)
     }
 

@@ -3,6 +3,7 @@ package com.weibotest.app.core.model
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -20,6 +21,12 @@ object DtoMappers {
         pattern = """(?:[?&#/]|^)id[=/]((?:1022:)?[A-Za-z0-9_]+)""",
         options = setOf(RegexOption.IGNORE_CASE),
     )
+    private val compactNumberRegex = Regex("""(\d+(?:\.\d+)?)""")
+    private val voteIdQueryRegex = Regex("""(?:[?&]|^)vote_id=([^&]+)""", RegexOption.IGNORE_CASE)
+    private val voteObjectIdRegex = Regex("""231716([A-Za-z0-9_-]+)""")
+    private val voteWebUrlRegex = Regex("""https?://vote\.weibo\.com/[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+    private val wrappedUrlParamRegex = Regex("""(?:[?&])url=([^&]+)""", RegexOption.IGNORE_CASE)
+    private val tcnUrlRegex = Regex("""https?://t\.cn/[A-Za-z0-9]+""", RegexOption.IGNORE_CASE)
     private val weiboDateParser = ThreadLocal.withInitial {
         // Example: "Mon Dec 15 18:20:30 +0800 2026"
         SimpleDateFormat("EEE MMM dd HH:mm:ss Z yyyy", Locale.ENGLISH)
@@ -88,6 +95,7 @@ object DtoMappers {
         val cleanSource = RichTextParser.decodeEntities(htmlTagRegex.replace(source, "")).trim()
         val cleanRegion = regionName.removePrefix("发布于").trim()
         val createdDisplay = formatRelativeTime(createdAt)
+        val editedDisplay = if (editAt.isNotBlank()) formatRelativeTime(editAt) else ""
         val metaLine = buildList {
             if (createdDisplay.isNotBlank()) add(createdDisplay)
             if (cleanRegion.isNotBlank()) add("IP属地 $cleanRegion")
@@ -128,6 +136,7 @@ object DtoMappers {
             commentsCount = commentsCount,
             attitudesCount = attitudesCount,
             editCount = editCount,
+            editedAtDisplay = editedDisplay,
             favorited = favorited,
             liked = attitudesStatus > 0,
             images = resolvedImages,
@@ -352,21 +361,211 @@ object DtoMappers {
         )
     }
 
+    internal fun parseCompactCount(raw: String): Int {
+        val cleaned = raw.replace(",", "").trim()
+        if (cleaned.isEmpty()) return 0
+        val value = compactNumberRegex.find(cleaned)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: return 0
+        val scaled = when {
+            cleaned.contains("亿") -> value * 100_000_000.0
+            cleaned.contains("万") -> value * 10_000.0
+            else -> value
+        }
+        return scaled.coerceIn(0.0, Int.MAX_VALUE.toDouble()).toInt()
+    }
+
+    private fun decodeUrlLenient(raw: String): String =
+        if (raw.contains('%')) {
+            runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        } else {
+            raw
+        }
+
+    internal fun extractVotePageUrl(vararg candidates: String): String {
+        for (raw in candidates) {
+            if (raw.isBlank()) continue
+            val direct = voteWebUrlRegex.find(raw)?.value
+            if (!direct.isNullOrBlank()) return sanitizeHttpsUrl(direct)
+            val wrappedParam = wrappedUrlParamRegex.find(raw)?.groupValues?.getOrNull(1)
+            if (!wrappedParam.isNullOrBlank()) {
+                val decodedParam = decodeUrlLenient(wrappedParam)
+                val nested = voteWebUrlRegex.find(decodedParam)?.value
+                if (!nested.isNullOrBlank()) return sanitizeHttpsUrl(nested)
+            }
+            val decoded = decodeUrlLenient(raw)
+            if (decoded != raw) {
+                val found = voteWebUrlRegex.find(decoded)?.value
+                if (!found.isNullOrBlank()) return sanitizeHttpsUrl(found)
+            }
+        }
+        return ""
+    }
+
+    internal fun extractVoteId(vararg candidates: String): String {
+        val expanded = candidates.flatMap { raw ->
+            if (raw.isBlank()) {
+                emptyList()
+            } else {
+                val decoded = decodeUrlLenient(raw)
+                if (decoded != raw) listOf(raw, decoded) else listOf(raw)
+            }
+        }
+        for (raw in expanded) {
+            voteIdQueryRegex.find(raw)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        for (raw in expanded) {
+            voteObjectIdRegex.find(raw)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return ""
+    }
+
+    private fun CardInfoDto.findVoteObject(): VoteObjectDto? = voteObject ?: voteInfo
+
+    private fun PageCardItemDto.findVoteObject(): VoteObjectDto? =
+        voteObject ?: voteInfo ?: cardInfo?.findVoteObject()
+
+    private fun formatVoteEndTime(
+        endTimeSec: Long,
+        nowMillis: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val endMillis = endTimeSec * 1000L
+        if (endMillis <= nowMillis) return "已结束"
+        val endZdt = Instant.ofEpochMilli(endMillis).atZone(zoneId)
+        val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val formatted = if (endZdt.year == nowZdt.year) {
+            endZdt.format(MONTH_DAY_TIME_FORMATTER)
+        } else {
+            endZdt.format(YEAR_MONTH_DAY_TIME_FORMATTER)
+        }
+        return "截止 $formatted"
+    }
+
     private fun StatusDto.mapVote(): WeiboVote? {
-        val vote = pageInfo?.voteObject ?: return null
-        if (vote.items.isEmpty()) return null
-        return WeiboVote(
-            id = vote.id,
-            title = vote.title.ifBlank { pageInfo.pageTitle },
-            totalParticipants = vote.partNum,
-            options = vote.items.mapIndexed { index, opt ->
-                WeiboVoteOption(
-                    id = opt.id.ifBlank { index.toString() },
-                    title = opt.content,
-                    votes = opt.num,
+        val page = pageInfo
+        val voteObj = page?.cardInfo?.findVoteObject()
+            ?: page?.voteObject
+            ?: page?.voteInfo
+            ?: page?.mediaInfo?.voteObject
+            ?: page?.cards?.firstNotNullOfOrNull { it.findVoteObject() }
+            ?: voteObject
+            ?: cardInfo?.findVoteObject()
+            ?: urlStruct.firstNotNullOfOrNull { it.voteObject ?: it.cardInfo?.findVoteObject() }
+        val voteStruct = urlStruct.firstOrNull { u ->
+            u.voteObject != null ||
+                u.cardInfo?.findVoteObject() != null ||
+                u.objectType.equals("hudongvote", ignoreCase = true) ||
+                u.objectType.equals("vote", ignoreCase = true) ||
+                u.pageId.contains("231716") ||
+                u.objectId.contains("231716") ||
+                u.actionlog?.oid?.contains("231716") == true ||
+                u.urlTypePic.contains("vote", ignoreCase = true) ||
+                extractVotePageUrl(u.longUrl, u.oriUrl).isNotBlank()
+        }
+        val isVotePage = page != null && (
+            page.objectType.equals("hudongvote", ignoreCase = true) ||
+                page.objectType.equals("vote", ignoreCase = true) ||
+                page.type.equals("vote", ignoreCase = true) ||
+                page.pageId.contains("231716") ||
+                page.objectId.contains("231716") ||
+                page.cardInfo?.cardType == 122 ||
+                extractVotePageUrl(
+                    page.cardInfo?.h5TargetUrl.orEmpty(),
+                    page.cardInfo?.pageUrl.orEmpty(),
+                    page.h5TargetUrl,
+                    page.pageUrl,
+                    page.actionUrl,
+                ).isNotBlank()
+            )
+        if (voteObj != null || isVotePage || voteStruct != null) {
+            val urlCandidates = arrayOf(
+                voteObj?.url.orEmpty(),
+                page?.cardInfo?.h5TargetUrl.orEmpty(),
+                page?.cardInfo?.pageUrl.orEmpty(),
+                page?.h5TargetUrl.orEmpty(),
+                page?.pageUrl.orEmpty(),
+                page?.actionUrl.orEmpty(),
+                voteStruct?.longUrl.orEmpty(),
+                voteStruct?.oriUrl.orEmpty(),
+                voteStruct?.shortUrl.orEmpty(),
+            )
+            val extractedId = voteObj?.id?.takeIf { it.isNotBlank() }
+                ?: extractVoteId(
+                    *urlCandidates,
+                    page?.objectId.orEmpty(),
+                    page?.pageId.orEmpty(),
+                    voteStruct?.objectId.orEmpty(),
+                    voteStruct?.pageId.orEmpty(),
+                    voteStruct?.actionlog?.oid.orEmpty(),
                 )
-            },
-        )
+            val resolvedPageUrl = extractVotePageUrl(*urlCandidates)
+                .ifBlank {
+                    extractedId.takeIf { it.contains("_") }
+                        ?.let { "https://vote.weibo.com/h5/index/index?vote_id=$it" }
+                        .orEmpty()
+                }
+                .ifBlank { sanitizeHttpsUrl(voteStruct?.shortUrl.orEmpty()) }
+            val options = voteObj?.items.orEmpty()
+                .filter { it.content.isNotBlank() }
+                .mapIndexed { index, opt ->
+                    WeiboVoteOption(
+                        id = opt.id.ifBlank { index.toString() },
+                        title = opt.content,
+                        votes = parseCompactCount(opt.numRaw),
+                        voted = opt.selected,
+                        picUrl = sanitizeHttpsUrl(opt.picUrl),
+                        ratio = if (opt.partRatio in 0.0..1.0) opt.partRatio.toFloat() else -1f,
+                    )
+                }
+            val rawPartStr = voteObj?.partNumRaw.orEmpty()
+                .ifBlank {
+                    page?.content1?.takeIf { it.contains("参与") || it.contains("票") }.orEmpty()
+                }
+            val totalParticipants = parseCompactCount(rawPartStr)
+            val participantsText = if (rawPartStr.contains("万") || rawPartStr.contains("亿")) {
+                rawPartStr.trim()
+            } else {
+                ""
+            }
+            val endTimeText = voteObj?.endTimeDesc.orEmpty()
+                .ifBlank { page?.content2?.takeIf { it.isNotBlank() && it != page.content1 }.orEmpty() }
+                .ifBlank { if ((voteObj?.endTime ?: 0L) > 0L) formatVoteEndTime(voteObj!!.endTime) else "" }
+            val isEnded = (voteObj?.state == 2) ||
+                ((voteObj?.endTime ?: 0L) > 0L && voteObj!!.endTime * 1000L < System.currentTimeMillis()) ||
+                endTimeText.contains("已结束")
+            val title = voteObj?.title.orEmpty()
+                .ifBlank { page?.cardInfo?.pageTitle.orEmpty() }
+                .ifBlank { page?.pageTitle.orEmpty() }
+                .ifBlank { page?.pageDesc.orEmpty() }
+                .ifBlank { voteStruct?.urlTitle?.takeIf { it != "网页链接" }.orEmpty() }
+                .ifBlank { "微博投票" }
+            val choiceCount = maxOf(voteObj?.choiceCnt ?: 1, if (voteObj?.isMultiSelect == true) 2 else 1)
+            return WeiboVote(
+                id = extractedId,
+                title = title,
+                totalParticipants = totalParticipants,
+                options = options,
+                pageUrl = resolvedPageUrl,
+                participantsText = participantsText,
+                endTimeText = endTimeText,
+                choiceCount = choiceCount,
+                isEnded = isEnded,
+                hasVoted = (voteObj?.isVoted == true) || options.any { it.voted },
+            )
+        }
+        if (isVote && retweetedStatus == null) {
+            val fallbackShortUrl = urlStruct.lastOrNull { it.shortUrl.contains("t.cn/", ignoreCase = true) }?.shortUrl
+                ?: tcnUrlRegex.findAll(text.ifBlank { textRaw }).lastOrNull()?.value
+            if (!fallbackShortUrl.isNullOrBlank()) {
+                return WeiboVote(
+                    id = "",
+                    title = "微博投票",
+                    totalParticipants = 0,
+                    options = emptyList(),
+                    pageUrl = sanitizeHttpsUrl(fallbackShortUrl),
+                )
+            }
+        }
+        return null
     }
 
     private fun StatusDto.mapArticle(): WeiboArticleCard? {

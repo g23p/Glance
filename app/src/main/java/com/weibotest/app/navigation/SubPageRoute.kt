@@ -11,6 +11,8 @@ import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.navigation.NavHostController
 import com.weibotest.app.AppContainer
 import com.weibotest.app.core.data.ThemeMode
@@ -28,6 +30,7 @@ import kotlinx.coroutines.launch
 internal data class ImageViewerState(
     val images: List<WeiboImage>,
     val initialIndex: Int,
+    val boundsScope: String = "",
 )
 
 class AppNavigationActions(
@@ -36,12 +39,16 @@ class AppNavigationActions(
     private val container: AppContainer,
     private val scope: CoroutineScope,
     private val boundsRegistry: TransitionBoundsRegistry? = null,
+    private val toolbarColorProvider: () -> Int = { 0xFFFEF7FF.toInt() },
+    private val isDarkProvider: () -> Boolean = { false },
+    private val onStartAvatarEnterFlight: (sourceKey: String, user: WeiboUser) -> Unit = { _, _ -> },
     private val onOpenVideo: (WeiboPost, WeiboVideo) -> Unit,
 ) {
     private var resolvingShortUrl = false
 
     fun openPost(post: WeiboPost) {
         container.putCachedPost(post)
+        boundsRegistry?.activeSharedAvatarKey = null
         val sharedKey = boundsRegistry?.activeSharedPostKey
             ?.takeIf { it.isNotBlank() && it.endsWith("_${post.id}") }
             .orEmpty()
@@ -54,6 +61,7 @@ class AppNavigationActions(
         boundsRegistry?.activeSharedPostKey = null
         boundsRegistry?.activeSharedArticleKey = null
         boundsRegistry?.activeSharedCommentKey = null
+        boundsRegistry?.activeSharedAvatarKey = null
         boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
         navController.navigate(RouteDetail(postId = idOrMblogid, sharedKey = ""))
     }
@@ -63,6 +71,7 @@ class AppNavigationActions(
         container.putCachedComment(rootComment)
         boundsRegistry?.activeSharedPostKey = null
         boundsRegistry?.activeSharedArticleKey = null
+        boundsRegistry?.activeSharedAvatarKey = null
         boundsRegistry?.activeSharedCommentKey = sharedKey.takeIf { it.isNotBlank() }
         boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
         navController.navigate(
@@ -76,12 +85,28 @@ class AppNavigationActions(
 
     fun openAuthor(user: WeiboUser) {
         if (user.id.isBlank() && user.screenName.isBlank()) return
+        container.putCachedUser(user)
+        val sharedAvatarKey = boundsRegistry?.activeSharedAvatarKey
+            ?.takeIf { it.isNotBlank() && user.id.isNotBlank() && it.endsWith("_${user.id}") }
+            .orEmpty()
+        if (sharedAvatarKey.isBlank()) {
+            boundsRegistry?.activeSharedAvatarKey = null
+        } else {
+            onStartAvatarEnterFlight(sharedAvatarKey, user)
+        }
         boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
-        navController.navigate(RouteProfile(uid = user.id, screenName = user.screenName))
+        navController.navigate(
+            RouteProfile(
+                uid = user.id,
+                screenName = user.screenName,
+                sharedAvatarKey = sharedAvatarKey,
+            ),
+        )
     }
 
     fun openMention(name: String) {
         if (name.isBlank()) return
+        boundsRegistry?.activeSharedAvatarKey = null
         boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
         navController.navigate(RouteProfile(uid = "", screenName = name))
     }
@@ -89,12 +114,14 @@ class AppNavigationActions(
     fun openTopic(topic: String) {
         val normalized = topic.trim()
         if (normalized.isBlank()) return
+        boundsRegistry?.activeSharedAvatarKey = null
         boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
         navController.navigate(RouteTopicSearch(query = "#$normalized#"))
     }
 
     fun openArticle(article: WeiboArticleCard) {
         if (article.articleId.isBlank()) return
+        boundsRegistry?.activeSharedAvatarKey = null
         val sharedKey = boundsRegistry?.activeSharedArticleKey.orEmpty()
         boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
         navController.navigate(
@@ -112,8 +139,19 @@ class AppNavigationActions(
 
     fun openFriends(uid: String, fans: Boolean) {
         if (uid.isBlank()) return
+        boundsRegistry?.activeSharedAvatarKey = null
         boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
         navController.navigate(RouteFriendsList(uid = uid, fans = fans))
+    }
+
+    fun openEditHistory(post: WeiboPost) {
+        if (post.id.isBlank()) return
+        boundsRegistry?.activeSharedPostKey = null
+        boundsRegistry?.activeSharedArticleKey = null
+        boundsRegistry?.activeSharedCommentKey = null
+        boundsRegistry?.activeSharedAvatarKey = null
+        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        navController.navigate(RouteEditHistory(postId = post.id, editCount = post.editCount))
     }
 
     fun openLogin() {
@@ -151,6 +189,7 @@ class AppNavigationActions(
                 boundsRegistry?.activeSharedPostKey = null
                 boundsRegistry?.activeSharedArticleKey = null
                 boundsRegistry?.activeSharedCommentKey = null
+                boundsRegistry?.activeSharedAvatarKey = null
                 boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
                 navController.navigate(
                     RouteArticle(
@@ -166,14 +205,44 @@ class AppNavigationActions(
 
     fun openExternalUrl(url: String) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return
+        val uri = Uri.parse(url)
+        val customTabsIntent = buildCustomTabsIntent(
+            toolbarColorArgb = toolbarColorProvider(),
+            isDark = isDarkProvider(),
+        )
+        if (context !is Activity) {
+            customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         runCatching {
-            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            if (context !is Activity) {
-                viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            customTabsIntent.launchUrl(context, uri)
+        }.onFailure {
+            runCatching {
+                val viewIntent = Intent(Intent.ACTION_VIEW, uri)
+                if (context !is Activity) {
+                    viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(viewIntent)
             }
-            context.startActivity(viewIntent)
         }
     }
+}
+
+internal fun buildCustomTabsIntent(
+    toolbarColorArgb: Int,
+    isDark: Boolean,
+): CustomTabsIntent {
+    val colorSchemeParams = CustomTabColorSchemeParams.Builder()
+        .setToolbarColor(toolbarColorArgb)
+        .build()
+    return CustomTabsIntent.Builder()
+        .setColorScheme(
+            if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT,
+        )
+        .setDefaultColorSchemeParams(colorSchemeParams)
+        .setShowTitle(true)
+        .setUrlBarHidingEnabled(true)
+        .setShareState(CustomTabsIntent.SHARE_STATE_ON)
+        .build()
 }
 
 fun resolveUseDark(mode: ThemeMode, systemDark: Boolean): Boolean {

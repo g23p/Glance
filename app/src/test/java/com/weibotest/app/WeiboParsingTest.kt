@@ -867,4 +867,188 @@ class WeiboParsingTest {
         val plain = post.segments.filterIsInstance<RichTextSegment.Plain>().joinToString("") { it.text }
         assertEquals("最新报道：城市更新一线见闻", plain)
     }
+
+    @Test
+    fun `hudongvote page_info without inline options maps to link-only vote`() {
+        val rawJson = """
+            {
+              "idstr": "9101",
+              "text": "参与投票吧",
+              "user": { "idstr": "100", "screen_name": "投票君" },
+              "page_info": {
+                "type": "23",
+                "page_id": "2317162026_123456_-_abcdef",
+                "object_type": "hudongvote",
+                "object_id": "1022:2317162026_123456_-_abcdef",
+                "page_title": "你最喜欢的主题颜色？",
+                "content1": "1.2万人参与",
+                "content2": "进行中",
+                "h5_target_url": "https://vote.weibo.com/h5/index/index?vote_id=2026_123456_-_abcdef&from=1FFFF"
+              }
+            }
+        """.trimIndent()
+        val post = WeiboJson.decodeFromString<StatusDto>(rawJson).toDomain()
+        val vote = post.vote
+        assertNotNull(vote)
+        assertEquals("2026_123456_-_abcdef", vote!!.id)
+        assertEquals("你最喜欢的主题颜色？", vote.title)
+        assertEquals(12000, vote.totalParticipants)
+        assertEquals("1.2万人参与", vote.participantsText)
+        assertEquals("进行中", vote.endTimeText)
+        assertTrue(vote.options.isEmpty())
+        assertTrue(vote.pageUrl.startsWith("https://vote.weibo.com/h5/index/index?vote_id=2026_123456_-_abcdef"))
+    }
+
+    @Test
+    fun `nested media_info vote_object with vote_list and compact count maps cleanly`() {
+        val rawJson = """
+            {
+              "idstr": "9102",
+              "text": "多选投票",
+              "edit_at": "Mon Dec 15 20:30:00 +0800 2026",
+              "edit_count": 2,
+              "user": { "idstr": "101", "screen_name": "测试者" },
+              "page_info": {
+                "object_type": "hudongvote",
+                "media_info": {
+                  "vote_object": {
+                    "vote_id": "v_nested",
+                    "title": "最期待的新特性",
+                    "part_num": "1.2万",
+                    "choice_cnt": 2,
+                    "is_vote": true,
+                    "vote_list": [
+                      { "item_id": "1", "name": "编辑历史", "vote_num": "8000", "selected": true },
+                      { "item_id": "2", "name": "投票卡片", "vote_num": "4000", "selected": false }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val post = WeiboJson.decodeFromString<StatusDto>(rawJson).toDomain()
+        assertEquals(2, post.editCount)
+        assertTrue(post.editedAtDisplay.isNotBlank())
+        val vote = post.vote
+        assertNotNull(vote)
+        assertEquals("v_nested", vote!!.id)
+        assertEquals(12000, vote.totalParticipants)
+        assertEquals(2, vote.choiceCount)
+        assertTrue(vote.hasVoted)
+        assertEquals(2, vote.options.size)
+        assertTrue(vote.options[0].voted)
+        assertEquals(8000, vote.options[0].votes)
+    }
+
+    @Test
+    fun `retweeted post vote stays on retweetedPost and clears outer duplicate`() {
+        val rawJson = """
+            {
+              "idstr": "9103",
+              "text": "转发投票",
+              "user": { "idstr": "102", "screen_name": "转发者" },
+              "page_info": {
+                "object_type": "hudongvote",
+                "page_title": "原博投票",
+                "page_url": "https://vote.weibo.com/h5/index/index?vote_id=2026_1_-_aaa"
+              },
+              "retweeted_status": {
+                "idstr": "9104",
+                "text": "发起投票",
+                "user": { "idstr": "103", "screen_name": "原博" },
+                "page_info": {
+                  "object_type": "hudongvote",
+                  "page_title": "原博投票",
+                  "page_url": "https://vote.weibo.com/h5/index/index?vote_id=2026_1_-_aaa"
+                }
+              }
+            }
+        """.trimIndent()
+        val post = WeiboJson.decodeFromString<StatusDto>(rawJson).toDomain()
+        assertNull(post.vote)
+        assertNotNull(post.retweetedPost?.vote)
+        assertEquals("2026_1_-_aaa", post.retweetedPost?.vote?.id)
+    }
+
+    @Test
+    fun `page_info card_info vote_object with card_type 122 part_info and part_ratio maps cleanly`() {
+        val rawJson = """
+            {
+              "idstr": "9201",
+              "text": "互动投票",
+              "user": { "idstr": "200", "screen_name": "博主" },
+              "page_info": {
+                "card_info": {
+                  "card_type": 122,
+                  "vote_object": {
+                    "id": "2026_999_-_bbb",
+                    "content": "你最喜欢的颜色",
+                    "target_url": "https://vote.weibo.com/h5/index/index?vote_id=2026_999_-_bbb",
+                    "part_info": 2944,
+                    "is_multi_select": 1,
+                    "expire_date": 1900000000,
+                    "vote_list": [
+                      { "id": "1", "content": "蓝色", "part_num": "0", "part_ratio": 0.65 },
+                      { "id": "2", "content": "绿色", "part_num": "0", "part_ratio": 0.35 }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val vote = WeiboJson.decodeFromString<StatusDto>(rawJson).toDomain().vote
+        assertNotNull(vote)
+        assertEquals("2026_999_-_bbb", vote!!.id)
+        assertEquals("你最喜欢的颜色", vote.title)
+        assertEquals(2944, vote.totalParticipants)
+        assertEquals(2, vote.choiceCount)
+        assertEquals(2, vote.options.size)
+        assertEquals(0.65f, vote.options[0].ratio, 1e-4f)
+        assertEquals(0.35f, vote.options[1].ratio, 1e-4f)
+    }
+
+    @Test
+    fun `url_struct with encoded sinaweibo browser vote url and 231716 actionlog maps without page_info`() {
+        val rawJson = """
+            {
+              "idstr": "9202",
+              "text": "来投票",
+              "user": { "idstr": "201", "screen_name": "用户" },
+              "url_struct": [
+                {
+                  "url_title": "投票标题",
+                  "short_url": "http://t.cn/AXQnckej",
+                  "ori_url": "sinaweibo://browser?url=https%3A%2F%2Fvote.weibo.com%2Fh5%2Findex%2Findex%3Fvote_id%3D2026_12328912_-_dad025",
+                  "page_id": "2317162026_12328912_-_dad025",
+                  "actionlog": { "oid": "1022:2317162026_12328912_-_dad025" }
+                }
+              ]
+            }
+        """.trimIndent()
+        val vote = WeiboJson.decodeFromString<StatusDto>(rawJson).toDomain().vote
+        assertNotNull(vote)
+        assertEquals("2026_12328912_-_dad025", vote!!.id)
+        assertEquals("投票标题", vote.title)
+        assertEquals(
+            "https://vote.weibo.com/h5/index/index?vote_id=2026_12328912_-_dad025",
+            vote.pageUrl,
+        )
+    }
+
+    @Test
+    fun `is_vote flag without page_info falls back to trailing tcn vote link`() {
+        val rawJson = """
+            {
+              "idstr": "5378979961770449",
+              "is_vote": 1,
+              "text": "今日任务做完打卡 <a href=\"https://weibo.com/8282915075/5377975660842888\">网页链接</a> <a href=\"http://t.cn/AXQnckej\">网页链接</a>",
+              "user": { "idstr": "6322615842", "screen_name": "猫偶尔犯困" }
+            }
+        """.trimIndent()
+        val vote = WeiboJson.decodeFromString<StatusDto>(rawJson).toDomain().vote
+        assertNotNull(vote)
+        assertEquals("微博投票", vote!!.title)
+        assertEquals("https://t.cn/AXQnckej", vote.pageUrl)
+        assertTrue(vote.options.isEmpty())
+    }
 }

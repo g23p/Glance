@@ -7,11 +7,16 @@ import com.weibotest.app.core.data.WeiboRepository
 import com.weibotest.app.core.model.ImageWallItem
 import com.weibotest.app.core.model.UserProfileSummary
 import com.weibotest.app.core.model.WeiboPost
+import com.weibotest.app.core.model.WeiboUser
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class ProfileUiState(
     val summary: UserProfileSummary? = null,
@@ -31,27 +36,102 @@ class ProfileViewModel(
     private val targetUid: String,
     private val targetScreenName: String,
     private val repository: WeiboRepository,
+    private val initialUser: WeiboUser? = null,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ProfileUiState())
+    private val _uiState = MutableStateFlow(
+        ProfileUiState(
+            summary = initialUser?.let {
+                UserProfileSummary(
+                    user = it,
+                    ipLocation = "",
+                    joinedAt = "",
+                    labels = emptyList(),
+                )
+            },
+            isLoadingProfile = true,
+            isLoadingPosts = initialUser != null,
+        ),
+    )
     val uiState: StateFlow<ProfileUiState> = _uiState.asStateFlow()
 
+    private val enterTransitionGate = CompletableDeferred<Unit>()
+
     init {
+        if (initialUser == null) {
+            enterTransitionGate.complete(Unit)
+        }
         loadProfile()
+    }
+
+    fun onEnterTransitionFinished() {
+        enterTransitionGate.complete(Unit)
+    }
+
+    private suspend fun awaitEnterTransitionReady() {
+        withTimeoutOrNull(340L) {
+            enterTransitionGate.await()
+        }
     }
 
     fun loadProfile() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingProfile = true, errorMessage = null) }
-            runCatching {
+            val prefetchedPosts = if (targetUid.isNotBlank()) {
+                async {
+                    runCatching { repository.getUserStatuses(targetUid, page = 1) }
+                }
+            } else {
+                null
+            }
+            val profileResult = runCatching {
                 repository.getProfileSummary(uid = targetUid, screenName = targetScreenName)
-            }.onSuccess { summary ->
-                _uiState.update { it.copy(summary = summary, isLoadingProfile = false) }
-                loadPosts(summary.user.id, page = 1)
+            }
+            awaitEnterTransitionReady()
+
+            profileResult.onSuccess { summary ->
+                val resolvedSummary = if (
+                    initialUser != null &&
+                    summary.user.avatarUrl.isBlank() &&
+                    initialUser.avatarUrl.isNotBlank() &&
+                    (summary.user.id == initialUser.id || summary.user.screenName == initialUser.screenName)
+                ) {
+                    summary.copy(
+                        user = summary.user.copy(
+                            avatarUrl = initialUser.avatarUrl,
+                            avatarHdUrl = initialUser.avatarHdUrl.ifBlank { initialUser.avatarUrl },
+                        ),
+                    )
+                } else {
+                    summary
+                }
+                _uiState.update { it.copy(summary = resolvedSummary, isLoadingProfile = false) }
+                if (prefetchedPosts != null && resolvedSummary.user.id == targetUid) {
+                    prefetchedPosts.await()
+                        .onSuccess { list ->
+                            _uiState.update { state ->
+                                state.copy(
+                                    posts = list,
+                                    postsPage = 1,
+                                    isLoadingPosts = false,
+                                )
+                            }
+                        }
+                        .onFailure { err ->
+                            if (err is CancellationException) throw err
+                            _uiState.update { it.copy(isLoadingPosts = false) }
+                        }
+                } else {
+                    prefetchedPosts?.cancel()
+                    loadPosts(resolvedSummary.user.id, page = 1)
+                }
             }.onFailure { err ->
+                prefetchedPosts?.cancel()
+                if (err is CancellationException) throw err
                 _uiState.update {
                     it.copy(
                         isLoadingProfile = false,
+                        isLoadingPosts = false,
                         errorMessage = err.message ?: "加载用户主页失败",
                     )
                 }
@@ -130,10 +210,11 @@ class ProfileViewModel(
         private val targetUid: String,
         private val targetScreenName: String,
         private val repository: WeiboRepository,
+        private val initialUser: WeiboUser? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ProfileViewModel(targetUid, targetScreenName, repository) as T
+            return ProfileViewModel(targetUid, targetScreenName, repository, initialUser) as T
         }
     }
 }

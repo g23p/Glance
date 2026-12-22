@@ -175,6 +175,7 @@ object DemoWeiboData {
                     WeiboVoteOption("2", "原汁原味 Material You 动态取色", 1280),
                     WeiboVoteOption("3", "丝滑跟手动画与可预测返回", 860),
                 ),
+                pageUrl = "https://vote.weibo.com/h5/index/index?vote_id=vote_demo_1",
             ),
             article = WeiboArticleCard(
                 articleId = "demo_article_1",
@@ -342,4 +343,19 @@ object DemoWeiboData {
         readCount = "1.8万阅读",
         author = demoUsers[3],
     )
+
+    fun getEditHistory(mid: String): List<WeiboPost> {
+        val target = demoPosts.firstOrNull { it.id == mid && it.editCount > 0 } ?: return emptyList()
+        val originalText = target.rawText.replace("真的是阅读类应用质感分水岭！", "确实很适合阅读类应用！")
+        val original = target.copy(
+            createdAtDisplay = "21:12",
+            editedAtDisplay = "",
+            rawText = originalText,
+            segments = RichTextParser.parse(originalText),
+        )
+        val latest = target.copy(
+            editedAtDisplay = "21:20",
+        )
+        return listOf(latest, original)
+    }
 }

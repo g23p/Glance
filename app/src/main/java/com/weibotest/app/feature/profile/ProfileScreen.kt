@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,9 +25,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Verified
@@ -51,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,25 +65,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.weibotest.app.BuildConfig
 import com.weibotest.app.core.data.DISK_CACHE_LIMIT_OPTIONS_MB
 import com.weibotest.app.core.data.ThemeConfig
 import com.weibotest.app.core.data.ThemeMode
 import com.weibotest.app.core.data.VideoOpenMode
 import com.weibotest.app.core.data.formatCacheLimitShortLabel
 import com.weibotest.app.core.data.formatCacheSizeBytes
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.weibotest.app.core.model.WeiboArticleCard
 import com.weibotest.app.core.model.WeiboImage
 import com.weibotest.app.core.model.WeiboPost
 import com.weibotest.app.core.model.WeiboUser
 import com.weibotest.app.core.model.WeiboVideo
+import com.weibotest.app.core.ui.components.AVATAR_HERO_DURATION_MS
 import com.weibotest.app.core.ui.components.WeiboAvatar
 import com.weibotest.app.core.ui.components.WeiboNetworkImage
 import com.weibotest.app.core.ui.components.WeiboPostCard
+
+private const val GLANCE_GITHUB_URL = "https://github.com/g23p/Glance"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,9 +118,30 @@ fun ProfileScreen(
     onClearCache: suspend () -> Unit = {},
     onSwitchAccountOrLogin: () -> Unit,
     onLogout: () -> Unit,
+    entryId: String = "",
+    sharedAvatarKey: String? = null,
+    animateAvatarOnEnter: Boolean = false,
+    onHeaderAvatarVisibleChanged: (Boolean) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val listState = rememberLazyListState()
+    val avatarVisibleCutoffPx = with(LocalDensity.current) { 84.dp.toPx() }
+    val isHeaderAvatarVisible by remember(listState, avatarVisibleCutoffPx) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 &&
+                listState.firstVisibleItemScrollOffset < avatarVisibleCutoffPx
+        }
+    }
+    LaunchedEffect(isHeaderAvatarVisible) {
+        onHeaderAvatarVisibleChanged(isHeaderAvatarVisible)
+    }
+    LaunchedEffect(entryId, animateAvatarOnEnter) {
+        if (animateAvatarOnEnter) {
+            delay(AVATAR_HERO_DURATION_MS.toLong())
+        }
+        viewModel.onEnterTransitionFinished()
+    }
     var showSettings by remember { mutableStateOf(false) }
 
     Surface(
@@ -131,7 +163,7 @@ fun ProfileScreen(
             actions = {
                 if (isSelfTab) {
                     IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "设置与主题")
+                        Icon(Icons.Rounded.Settings, contentDescription = "设置")
                     }
                 }
             },
@@ -154,6 +186,7 @@ fun ProfileScreen(
                 val summary = state.summary ?: return@Column
                 val user = summary.user
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = bottomBarInset + navBarBottom + 24.dp),
                 ) {
@@ -163,10 +196,19 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 12.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                WeiboAvatar(user = user, sizeDp = 72)
+                            Row(verticalAlignment = Alignment.Top) {
+                                WeiboAvatar(
+                                    user = user,
+                                    sizeDp = 72,
+                                    sharedAvatarKey = sharedAvatarKey.takeIf { !isSelfTab },
+                                )
                                 Spacer(modifier = Modifier.width(16.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 72.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -235,18 +277,26 @@ fun ProfileScreen(
                                         .padding(vertical = 12.dp),
                                     horizontalArrangement = Arrangement.SpaceEvenly,
                                 ) {
+                                    val showPlaceholderStats = state.isLoadingProfile &&
+                                        user.friendsCount == 0L &&
+                                        user.followersCount == 0L &&
+                                        user.statusesCount == 0L
                                     StatColumn(
-                                        value = user.friendsCount.toString(),
+                                        value = if (showPlaceholderStats) "—" else user.friendsCount.toString(),
                                         label = "关注",
                                         onClick = { onOpenFriends(user.id, false) },
                                     )
                                     StatColumn(
-                                        value = user.followersCountText.ifBlank { user.followersCount.toString() },
+                                        value = if (showPlaceholderStats) {
+                                            "—"
+                                        } else {
+                                            user.followersCountText.ifBlank { user.followersCount.toString() }
+                                        },
                                         label = "粉丝",
                                         onClick = { onOpenFriends(user.id, true) },
                                     )
                                     StatColumn(
-                                        value = user.statusesCount.toString(),
+                                        value = if (showPlaceholderStats) "—" else user.statusesCount.toString(),
                                         label = "微博",
                                         onClick = { viewModel.selectTab(0) },
                                     )
@@ -279,6 +329,20 @@ fun ProfileScreen(
                         0 -> {
                             if (state.isLoadingPosts && state.posts.isEmpty()) {
                                 item(key = "posts_loading") { LoadingBox() }
+                            } else if (!state.isLoadingPosts && state.posts.isEmpty() && state.errorMessage != null) {
+                                item(key = "posts_error") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(40.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = state.errorMessage.orEmpty(),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                             } else {
                                 items(state.posts, key = { "u_${it.id}" }) { post ->
                                     WeiboPostCard(
@@ -381,6 +445,10 @@ fun ProfileScreen(
             onDiskCacheLimitChange = onDiskCacheLimitChange,
             onMeasureCacheBytes = onMeasureCacheBytes,
             onClearCache = onClearCache,
+            onOpenUrl = { url ->
+                showSettings = false
+                onLinkClick(url)
+            },
             onSwitchAccountOrLogin = {
                 showSettings = false
                 onSwitchAccountOrLogin()
@@ -443,6 +511,7 @@ private fun SettingsBottomSheet(
     onDiskCacheLimitChange: suspend (Int) -> Unit,
     onMeasureCacheBytes: suspend () -> Long,
     onClearCache: suspend () -> Unit,
+    onOpenUrl: (String) -> Unit,
     onSwitchAccountOrLogin: () -> Unit,
     onLogout: () -> Unit,
     onDismiss: () -> Unit,
@@ -466,7 +535,7 @@ private fun SettingsBottomSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "外观与账号设置",
+                text = "设置",
                 style = MaterialTheme.typography.titleLarge,
             )
 
@@ -603,6 +672,74 @@ private fun SettingsBottomSheet(
                             ),
                         ) {
                             Text(formatCacheLimitShortLabel(optionMb))
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "关于",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "当前版本",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenUrl(GLANCE_GITHUB_URL) }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "GitHub 主页",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = GLANCE_GITHUB_URL,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = "打开 GitHub 主页",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }

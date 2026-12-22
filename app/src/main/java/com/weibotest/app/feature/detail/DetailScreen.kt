@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,7 +70,11 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -85,6 +90,7 @@ import com.weibotest.app.core.model.WeiboVideo
 import com.weibotest.app.core.ui.components.CONTAINER_TRANSFORM_DURATION_MS
 import com.weibotest.app.core.ui.components.ContainerTransformEasing
 import com.weibotest.app.core.ui.components.LocalNavAnimatedVisibilityScope
+import com.weibotest.app.core.ui.components.LocalNavEntryId
 import com.weibotest.app.core.ui.components.LocalSharedTransitionScope
 import com.weibotest.app.core.ui.components.LocalTransitionBoundsRegistry
 import com.weibotest.app.core.ui.components.MEDIA_GRID_TILE_TARGET_PX
@@ -97,6 +103,7 @@ import com.weibotest.app.core.ui.components.WeiboAvatar
 import com.weibotest.app.core.ui.components.WeiboNetworkImage
 import com.weibotest.app.core.ui.components.WeiboPostCard
 import com.weibotest.app.core.ui.components.WeiboRichText
+import com.weibotest.app.core.ui.components.avatarSharedBoundsKey
 import com.weibotest.app.core.ui.components.commentSharedBoundsKey
 import com.weibotest.app.core.ui.components.computeDetailEnterTranslationY
 import com.weibotest.app.core.ui.components.computeDetailExitTranslationY
@@ -104,6 +111,7 @@ import com.weibotest.app.core.ui.components.computeVisibleDetailTopInsetFraction
 import com.weibotest.app.core.ui.components.imageBoundsKey
 import com.weibotest.app.core.ui.components.rememberExitBackHandOffModifier
 import com.weibotest.app.core.ui.components.rememberExitTopInsetModifier
+import com.weibotest.app.core.ui.components.scopedImageBoundsKey
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,6 +130,7 @@ fun DetailScreen(
     onTopicClick: (String) -> Unit,
     onLinkClick: (String) -> Unit,
     onOpenSubComments: (WeiboComment, String, String) -> Unit,
+    onOpenEditHistory: (WeiboPost) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -333,6 +342,7 @@ fun DetailScreen(
                                         val commentKey = commentSharedBoundsKey(post.id, comment.id)
                                         CommentItemRow(
                                             comment = comment,
+                                            postAuthorUid = post.author.id,
                                             onAuthorClick = onAuthorClick,
                                             onMentionClick = onMentionClick,
                                             onTopicClick = onTopicClick,
@@ -383,6 +393,7 @@ fun DetailScreen(
                                                 boundsRegistry?.activeSharedPostKey = null
                                                 boundsRegistry?.activeSharedArticleKey = null
                                                 boundsRegistry?.activeSharedCommentKey = null
+                                                boundsRegistry?.activeSharedAvatarKey = null
                                                 onPostClick(repost)
                                             },
                                             onAuthorClick = onAuthorClick,
@@ -412,14 +423,32 @@ fun DetailScreen(
                                     }
                                 } else {
                                     items(state.likes, key = { "like_${it.id}" }) { user ->
+                                        val navEntryId = LocalNavEntryId.current
+                                        val likeAvatarKey = user.id.takeIf { it.isNotBlank() }?.let { uid ->
+                                            avatarSharedBoundsKey(
+                                                scopeTag = navEntryId.ifBlank { entryId.ifBlank { "like" } },
+                                                ownerId = "lk_${post.id}_$uid",
+                                                uid = uid,
+                                            )
+                                        }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable { onAuthorClick(user) }
+                                                .clickable {
+                                                    boundsRegistry?.activeSharedPostKey = null
+                                                    boundsRegistry?.activeSharedArticleKey = null
+                                                    boundsRegistry?.activeSharedCommentKey = null
+                                                    boundsRegistry?.activeSharedAvatarKey = likeAvatarKey
+                                                    onAuthorClick(user)
+                                                }
                                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            WeiboAvatar(user = user, sizeDp = 40)
+                                            WeiboAvatar(
+                                                user = user,
+                                                sizeDp = 40,
+                                                sharedAvatarKey = likeAvatarKey,
+                                            )
                                             Spacer(modifier = Modifier.width(12.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
@@ -454,7 +483,13 @@ fun DetailScreen(
     val activePost = state.post
     if (canShowModalSheets && showMoreSheet && activePost != null) {
         DetailPostMoreSheet(
+            showEditHistory = activePost.editCount > 0,
+            editCount = activePost.editCount,
             onDismiss = { showMoreSheet = false },
+            onEditHistory = {
+                showMoreSheet = false
+                onOpenEditHistory(activePost)
+            },
             onShare = {
                 showMoreSheet = false
                 val shareText = buildWeiboShareText(activePost)
@@ -497,10 +532,27 @@ internal fun CommentItemRow(
     onImageTap: (List<WeiboImage>, Int) -> Unit,
     isSubLevel: Boolean = false,
     sharedBoundsKey: String? = null,
+    postAuthorUid: String = "",
 ) {
     val boundsRegistry = LocalTransitionBoundsRegistry.current
     val sharedScope = LocalSharedTransitionScope.current
     val animScope = LocalNavAnimatedVisibilityScope.current
+    val navEntryId = LocalNavEntryId.current
+    val isPostAuthor = postAuthorUid.isNotBlank() && comment.author.id == postAuthorUid
+    val commentAvatarKey = comment.author.id.takeIf { it.isNotBlank() }?.let { uid ->
+        avatarSharedBoundsKey(
+            scopeTag = navEntryId.ifBlank { if (isSubLevel) "sc" else "c" },
+            ownerId = "c_${comment.id}",
+            uid = uid,
+        )
+    }
+    val openCommentAuthor = {
+        boundsRegistry?.activeSharedPostKey = null
+        boundsRegistry?.activeSharedArticleKey = null
+        boundsRegistry?.activeSharedCommentKey = null
+        boundsRegistry?.activeSharedAvatarKey = commentAvatarKey
+        onAuthorClick(comment.author)
+    }
     val isActiveSharedComment by remember(boundsRegistry, sharedScope, animScope, isSubLevel, sharedBoundsKey) {
         derivedStateOf {
             !isSubLevel &&
@@ -558,7 +610,8 @@ internal fun CommentItemRow(
             WeiboAvatar(
                 user = comment.author,
                 sizeDp = if (isSubLevel) 30 else 36,
-                onClick = { onAuthorClick(comment.author) },
+                onClick = openCommentAuthor,
+                sharedAvatarKey = commentAvatarKey,
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -568,6 +621,7 @@ internal fun CommentItemRow(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -575,8 +629,25 @@ internal fun CommentItemRow(
                             text = comment.author.screenName,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable { onAuthorClick(comment.author) },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable(onClick = openCommentAuthor),
                         )
+                        if (isPostAuthor) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    text = "博主",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
                         if (comment.likedByAuthor) {
                             Surface(
                                 color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -592,6 +663,7 @@ internal fun CommentItemRow(
                         }
                     }
 
+                    Spacer(modifier = Modifier.width(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -622,18 +694,22 @@ internal fun CommentItemRow(
                 )
 
                 val commentImages = comment.allImages
+                val commentImageScope = "${navEntryId.ifBlank { if (isSubLevel) "sc" else "c" }}_cmt_${comment.id}"
                 if (commentImages.size == 1) {
                     val img = commentImages.first()
                     val primaryUrl = img.thumbUrl.ifBlank { img.largeUrl }
                     val boundsRegistry = LocalTransitionBoundsRegistry.current
-                    val boundsKey = remember(img.picId, img.thumbUrl, img.largeUrl) { imageBoundsKey(img) }
+                    val rawImageKey = remember(img.picId, img.thumbUrl, img.largeUrl) { imageBoundsKey(img) }
+                    val boundsKey = remember(rawImageKey, commentImageScope) {
+                        scopedImageBoundsKey(img, commentImageScope)
+                    }
                     DisposableEffect(boundsRegistry, boundsKey) {
                         onDispose {
                             boundsRegistry?.unregisterImageBounds(boundsKey)
                         }
                     }
                     val memKey = img.picId.takeIf { it.isNotBlank() }?.let { "img_${it}_$MEDIA_GRID_TILE_TARGET_PX" }
-                        ?: boundsKey.takeIf { it.isNotBlank() }?.let { "img_${it}_$MEDIA_GRID_TILE_TARGET_PX" }
+                        ?: rawImageKey.takeIf { it.isNotBlank() }?.let { "img_${it}_$MEDIA_GRID_TILE_TARGET_PX" }
                     Spacer(modifier = Modifier.height(6.dp))
                     WeiboNetworkImage(
                         url = primaryUrl,
@@ -653,13 +729,17 @@ internal fun CommentItemRow(
                                     boundsRegistry?.registerImageBounds(boundsKey, coords.boundsInWindow())
                                 }
                             }
-                            .clickable { onImageTap(commentImages, 0) },
+                            .clickable {
+                                boundsRegistry?.activeImageBoundsScope = commentImageScope
+                                onImageTap(commentImages, 0)
+                            },
                     )
                 } else if (commentImages.size > 1) {
                     Spacer(modifier = Modifier.height(6.dp))
                     MediaGrid(
                         images = commentImages,
                         maxVisibleCount = 9,
+                        boundsScope = commentImageScope,
                         onImageClick = { idx -> onImageTap(commentImages, idx) },
                     )
                 }
@@ -688,6 +768,7 @@ internal fun CommentItemRow(
                             .clickable {
                                 boundsRegistry?.activeSharedPostKey = null
                                 boundsRegistry?.activeSharedArticleKey = null
+                                boundsRegistry?.activeSharedAvatarKey = null
                                 boundsRegistry?.activeSharedCommentKey = sharedBoundsKey
                                 onOpenSubComments()
                             },
@@ -697,18 +778,40 @@ internal fun CommentItemRow(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             comment.subComments.take(2).forEach { sub ->
+                                val isSubPostAuthor = postAuthorUid.isNotBlank() && sub.author.id == postAuthorUid
+                                val body = sub.segments.joinToString("") { seg ->
+                                    when (seg) {
+                                        is com.weibotest.app.core.model.RichTextSegment.Plain -> seg.text
+                                        is com.weibotest.app.core.model.RichTextSegment.Mention -> "@${seg.screenName}"
+                                        is com.weibotest.app.core.model.RichTextSegment.Topic -> "#${seg.tag}#"
+                                        is com.weibotest.app.core.model.RichTextSegment.Link -> seg.label
+                                        is com.weibotest.app.core.model.RichTextSegment.Emoji -> seg.code
+                                    }
+                                }
                                 Text(
-                                    text = "${sub.author.screenName}: ${
-                                        sub.segments.joinToString("") { seg ->
-                                            when (seg) {
-                                                is com.weibotest.app.core.model.RichTextSegment.Plain -> seg.text
-                                                is com.weibotest.app.core.model.RichTextSegment.Mention -> "@${seg.screenName}"
-                                                is com.weibotest.app.core.model.RichTextSegment.Topic -> "#${seg.tag}#"
-                                                is com.weibotest.app.core.model.RichTextSegment.Link -> seg.label
-                                                is com.weibotest.app.core.model.RichTextSegment.Emoji -> seg.code
+                                    text = buildAnnotatedString {
+                                        withStyle(
+                                            SpanStyle(
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                        ) {
+                                            append(sub.author.screenName)
+                                        }
+                                        if (isSubPostAuthor) {
+                                            append(" ")
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                            ) {
+                                                append("博主")
                                             }
                                         }
-                                    }",
+                                        append(": ")
+                                        append(body)
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
@@ -742,6 +845,22 @@ private fun RepostItemRow(
     onTopicClick: (String) -> Unit,
     onLinkClick: (String) -> Unit,
 ) {
+    val boundsRegistry = LocalTransitionBoundsRegistry.current
+    val navEntryId = LocalNavEntryId.current
+    val repostAvatarKey = repost.author.id.takeIf { it.isNotBlank() }?.let { uid ->
+        avatarSharedBoundsKey(
+            scopeTag = navEntryId.ifBlank { "rep" },
+            ownerId = "r_${repost.id}",
+            uid = uid,
+        )
+    }
+    val openRepostAuthor = {
+        boundsRegistry?.activeSharedPostKey = null
+        boundsRegistry?.activeSharedArticleKey = null
+        boundsRegistry?.activeSharedCommentKey = null
+        boundsRegistry?.activeSharedAvatarKey = repostAvatarKey
+        onAuthorClick(repost.author)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -752,7 +871,8 @@ private fun RepostItemRow(
             WeiboAvatar(
                 user = repost.author,
                 sizeDp = 36,
-                onClick = { onAuthorClick(repost.author) },
+                onClick = openRepostAuthor,
+                sharedAvatarKey = repostAvatarKey,
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -765,7 +885,7 @@ private fun RepostItemRow(
                         text = repost.author.screenName,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable { onAuthorClick(repost.author) },
+                        modifier = Modifier.clickable(onClick = openRepostAuthor),
                     )
                     if (repost.attitudesCount > 0) {
                         Row(
@@ -848,7 +968,10 @@ private fun EmptyTabHint(text: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DetailPostMoreSheet(
+    showEditHistory: Boolean = false,
+    editCount: Int = 0,
     onDismiss: () -> Unit,
+    onEditHistory: () -> Unit = {},
     onShare: () -> Unit,
     onCopyLink: () -> Unit,
 ) {
@@ -859,6 +982,23 @@ private fun DetailPostMoreSheet(
                 .navigationBarsPadding()
                 .padding(bottom = 12.dp),
         ) {
+            if (showEditHistory) {
+                ListItem(
+                    headlineContent = { Text("编辑历史") },
+                    supportingContent = if (editCount > 0) {
+                        { Text("共编辑 $editCount 次") }
+                    } else {
+                        null
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                        )
+                    },
+                    modifier = Modifier.clickable(onClick = onEditHistory),
+                )
+            }
             ListItem(
                 headlineContent = { Text("分享微博") },
                 leadingContent = {

@@ -43,16 +43,24 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -70,12 +78,16 @@ import com.weibotest.app.core.data.SessionState
 import com.weibotest.app.core.data.ThemeConfig
 import com.weibotest.app.core.data.ThemeMode
 import com.weibotest.app.core.data.VideoOpenMode
+import com.weibotest.app.core.model.WeiboImage
 import com.weibotest.app.core.ui.components.ActiveVideoSession
+import com.weibotest.app.core.ui.components.AvatarHeroFlight
+import com.weibotest.app.core.ui.components.AvatarHeroFlightOverlay
 import com.weibotest.app.core.ui.components.BackdropCaptureHost
 import com.weibotest.app.core.ui.components.ContainerTransformPredictiveBackHost
 import com.weibotest.app.core.ui.components.FloatingVideoPlayerOverlay
 import com.weibotest.app.core.ui.components.FullscreenImageViewer
 import com.weibotest.app.core.ui.components.LocalNavAnimatedVisibilityScope
+import com.weibotest.app.core.ui.components.LocalNavEntryId
 import com.weibotest.app.core.ui.components.LocalSharedTransitionScope
 import com.weibotest.app.core.ui.components.LocalTransitionBoundsRegistry
 import com.weibotest.app.core.ui.components.SHARED_AXIS_Z_ENTER_DURATION_MS
@@ -86,18 +98,25 @@ import com.weibotest.app.core.ui.components.SHARED_AXIS_Z_POP_EXIT_TARGET_SCALE
 import com.weibotest.app.core.ui.components.SHARED_AXIS_Z_POP_FADE_MS
 import com.weibotest.app.core.ui.components.SHARED_AXIS_Z_UNDERLYING_ALPHA
 import com.weibotest.app.core.ui.components.SHARED_AXIS_Z_UNDERLYING_SCALE
+import com.weibotest.app.core.ui.components.computeProfileHeaderAvatarRect
 import com.weibotest.app.core.ui.components.imageBoundsKey
+import com.weibotest.app.core.ui.components.profileTargetAvatarBoundsKey
 import com.weibotest.app.core.ui.components.rememberFeedChromeScrollController
+import com.weibotest.app.core.ui.components.resolveCachedAvatarBitmap
+import com.weibotest.app.core.ui.components.scopedImageBoundsKey
 import com.weibotest.app.feature.auth.WebViewLoginScreen
 import com.weibotest.app.feature.auth.WelcomeLoginScreen
 import com.weibotest.app.feature.detail.ArticleReaderScreen
 import com.weibotest.app.feature.detail.DetailScreen
 import com.weibotest.app.feature.detail.DetailViewModel
+import com.weibotest.app.feature.detail.EditHistoryScreen
+import com.weibotest.app.feature.detail.EditHistoryViewModel
 import com.weibotest.app.feature.detail.SubCommentsScreen
 import com.weibotest.app.feature.detail.SubCommentsViewModel
 import com.weibotest.app.feature.feed.FeedScreen
 import com.weibotest.app.feature.feed.FeedViewModel
 import com.weibotest.app.feature.profile.FriendsListScreen
+import com.weibotest.app.feature.profile.FriendsListViewModel
 import com.weibotest.app.feature.profile.ProfileScreen
 import com.weibotest.app.feature.profile.ProfileViewModel
 import com.weibotest.app.feature.search.SearchScreen
@@ -116,12 +135,20 @@ import kotlinx.serialization.Serializable
     val postId: String,
     val sharedKey: String = "",
 )
+@Serializable data class RouteEditHistory(
+    val postId: String,
+    val editCount: Int = 0,
+)
 @Serializable data class RouteSubComments(
     val rootCommentId: String,
     val postAuthorUid: String,
     val sharedKey: String = "",
 )
-@Serializable data class RouteProfile(val uid: String, val screenName: String)
+@Serializable data class RouteProfile(
+    val uid: String,
+    val screenName: String,
+    val sharedAvatarKey: String = "",
+)
 @Serializable data class RouteFriendsList(val uid: String, val fans: Boolean)
 @Serializable data class RouteTopicSearch(val query: String)
 @Serializable data class RouteArticle(
@@ -262,13 +289,51 @@ private fun MainNavHost(
     DisposableEffect(boundsRegistry) {
         onDispose {
             boundsRegistry?.clearAllBackdrops()
+            boundsRegistry?.clearAllAvatarBounds()
             boundsRegistry?.clearExitHandOff()
         }
     }
 
     var imageViewerState by remember { mutableStateOf<ImageViewerState?>(null) }
+    val openImageViewer: (List<WeiboImage>, Int) -> Unit = { imgs, idx ->
+        imageViewerState = ImageViewerState(
+            images = imgs,
+            initialIndex = idx,
+            boundsScope = boundsRegistry?.consumeActiveImageBoundsScope().orEmpty(),
+        )
+    }
     var activeVideoSession by remember { mutableStateOf<ActiveVideoSession?>(null) }
     var videoSessionCounter by remember { mutableLongStateOf(0L) }
+    var rootOffsetInWindow by remember { mutableStateOf(Offset.Zero) }
+    var rootWidthPx by remember { mutableFloatStateOf(0f) }
+    var activeAvatarFlight by remember { mutableStateOf<AvatarHeroFlight?>(null) }
+    var avatarFlightCounter by remember { mutableLongStateOf(0L) }
+
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    val computeTargetAvatarRect = {
+        val statusBarTopPx = with(density) { statusBarHeight.toPx() }
+        val topAppBarHeightPx = with(density) { 64.dp.toPx() }
+        val horizontalPaddingPx = with(density) { 20.dp.toPx() }
+        val topPaddingPx = with(density) { 12.dp.toPx() }
+        val avatarSizePx = with(density) { 72.dp.toPx() }
+        computeProfileHeaderAvatarRect(
+            rootWidthPx = rootWidthPx,
+            statusBarTopPx = statusBarTopPx,
+            topAppBarHeightPx = topAppBarHeightPx,
+            horizontalPaddingPx = horizontalPaddingPx,
+            topPaddingPx = topPaddingPx,
+            avatarSizePx = avatarSizePx,
+            isRtl = layoutDirection == LayoutDirection.Rtl,
+        ).translate(rootOffsetInWindow.x, rootOffsetInWindow.y)
+    }
+
+    val currentSurfaceArgb by rememberUpdatedState(MaterialTheme.colorScheme.surface.toArgb())
+    val currentIsDark by rememberUpdatedState(isDark)
+    val currentComputeTargetAvatarRect by rememberUpdatedState(computeTargetAvatarRect)
 
     val navigator = remember(context, navController, container, scope, boundsRegistry) {
         AppNavigationActions(
@@ -277,6 +342,32 @@ private fun MainNavHost(
             container = container,
             scope = scope,
             boundsRegistry = boundsRegistry,
+            toolbarColorProvider = { currentSurfaceArgb },
+            isDarkProvider = { currentIsDark },
+            onStartAvatarEnterFlight = { sourceKey, user ->
+                val originRect = boundsRegistry?.getAvatarBounds(sourceKey)
+                val bitmap = resolveCachedAvatarBitmap(context, user)
+                if (originRect != null && bitmap != null) {
+                    val targetKey = profileTargetAvatarBoundsKey(sourceKey)
+                    boundsRegistry?.saveFrozenAvatarOrigin(
+                        targetKey = targetKey,
+                        sourceEntryId = navController.currentBackStackEntry?.id.orEmpty(),
+                        rect = originRect,
+                        rootWidthPx = rootWidthPx,
+                    )
+                    avatarFlightCounter += 1L
+                    boundsRegistry?.setAvatarFlightHidden(sourceKey, targetKey)
+                    activeAvatarFlight = AvatarHeroFlight(
+                        flightId = avatarFlightCounter,
+                        sourceBoundsKey = sourceKey,
+                        targetBoundsKey = targetKey,
+                        bitmap = bitmap,
+                        startRect = originRect,
+                        endRect = currentComputeTargetAvatarRect(),
+                        isEntering = true,
+                    )
+                }
+            },
             onOpenVideo = { post, video ->
                 val liveConfig = container.themePreferences.configState.value
                 videoSessionCounter += 1L
@@ -306,9 +397,6 @@ private fun MainNavHost(
     val topLevelBottomBarHeight = 80.dp
     val isDemoMode = sessionState is SessionState.DemoMode
 
-    val density = LocalDensity.current
-    val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val topBarHeightPx = with(density) { (statusBarHeight + 56.dp).toPx() }
     val bottomBarHeightPx = with(density) { (80.dp + navBarBottom).toPx() }
     val chromeController = rememberFeedChromeScrollController(
@@ -350,7 +438,14 @@ private fun MainNavHost(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                rootOffsetInWindow = coords.positionInWindow()
+                rootWidthPx = coords.size.width.toFloat()
+            },
+    ) {
         SharedTransitionLayout {
             val sharedScope = this@SharedTransitionLayout
             val isTransitionActive = sharedScope.isTransitionActive
@@ -376,6 +471,7 @@ private fun MainNavHost(
                         }.getOrNull()
                         boundsRegistry?.activeSharedArticleKey = null
                         boundsRegistry?.activeSharedCommentKey = null
+                        boundsRegistry?.activeSharedAvatarKey = null
                         boundsRegistry?.activeSharedPostKey = settledPostKey?.takeIf { it.isNotBlank() }
                     }
                     currentDest?.hasRoute<RouteArticle>() == true -> {
@@ -384,6 +480,7 @@ private fun MainNavHost(
                         }.getOrNull()
                         boundsRegistry?.activeSharedPostKey = null
                         boundsRegistry?.activeSharedCommentKey = null
+                        boundsRegistry?.activeSharedAvatarKey = null
                         boundsRegistry?.activeSharedArticleKey = settledArticleKey?.takeIf { it.isNotBlank() }
                     }
                     currentDest?.hasRoute<RouteSubComments>() == true -> {
@@ -392,16 +489,28 @@ private fun MainNavHost(
                         }.getOrNull()
                         boundsRegistry?.activeSharedPostKey = null
                         boundsRegistry?.activeSharedArticleKey = null
+                        boundsRegistry?.activeSharedAvatarKey = null
                         boundsRegistry?.activeSharedCommentKey = settledCommentKey?.takeIf { it.isNotBlank() }
+                    }
+                    currentDest?.hasRoute<RouteProfile>() == true -> {
+                        val settledAvatarKey = runCatching {
+                            backStackEntry?.toRoute<RouteProfile>()?.sharedAvatarKey
+                        }.getOrNull()
+                        boundsRegistry?.activeSharedPostKey = null
+                        boundsRegistry?.activeSharedArticleKey = null
+                        boundsRegistry?.activeSharedCommentKey = null
+                        boundsRegistry?.activeSharedAvatarKey = settledAvatarKey?.takeIf { it.isNotBlank() }
                     }
                     else -> {
                         boundsRegistry?.activeSharedPostKey = null
                         boundsRegistry?.activeSharedArticleKey = null
                         boundsRegistry?.activeSharedCommentKey = null
+                        boundsRegistry?.activeSharedAvatarKey = null
                     }
                 }
                 val activeIds = navController.currentBackStack.value.mapTo(HashSet()) { it.id }
                 boundsRegistry?.pruneBackdrops(activeIds)
+                boundsRegistry?.pruneAvatarBounds(activeIds)
                 boundsRegistry?.clearExitHandOff()
             }
 
@@ -525,7 +634,10 @@ private fun MainNavHost(
                                     isDemoProvider = { container.sessionManager.isDemoMode },
                                 ),
                             )
-                            CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
+                            CompositionLocalProvider(
+                                LocalNavAnimatedVisibilityScope provides this,
+                                LocalNavEntryId provides entry.id,
+                            ) {
                                 BackdropCaptureHost(
                                     entryId = entry.id,
                                     isDark = isDark,
@@ -540,7 +652,7 @@ private fun MainNavHost(
                                         bottomBarInset = topLevelBottomBarHeight,
                                         onPostClick = navigator::openPost,
                                         onAuthorClick = navigator::openAuthor,
-                                        onImageClick = { imgs, idx -> imageViewerState = ImageViewerState(imgs, idx) },
+                                        onImageClick = openImageViewer,
                                         onVideoClick = navigator::openVideo,
                                         onArticleClick = navigator::openArticle,
                                         onMentionClick = navigator::openMention,
@@ -556,7 +668,10 @@ private fun MainNavHost(
                             val vm: SearchViewModel = viewModel(
                                 factory = SearchViewModel.Factory(container.repository),
                             )
-                            CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
+                            CompositionLocalProvider(
+                                LocalNavAnimatedVisibilityScope provides this,
+                                LocalNavEntryId provides entry.id,
+                            ) {
                                 BackdropCaptureHost(
                                     entryId = entry.id,
                                     isDark = isDark,
@@ -568,7 +683,7 @@ private fun MainNavHost(
                                         bottomBarInset = topLevelBottomBarHeight,
                                         onPostClick = navigator::openPost,
                                         onAuthorClick = navigator::openAuthor,
-                                        onImageClick = { imgs, idx -> imageViewerState = ImageViewerState(imgs, idx) },
+                                        onImageClick = openImageViewer,
                                         onVideoClick = navigator::openVideo,
                                         onArticleClick = navigator::openArticle,
                                         onTopicClick = navigator::openTopic,
@@ -584,7 +699,10 @@ private fun MainNavHost(
                                 key = "self_$selfUid",
                                 factory = ProfileViewModel.Factory(selfUid, "", container.repository),
                             )
-                            CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
+                            CompositionLocalProvider(
+                                LocalNavAnimatedVisibilityScope provides this,
+                                LocalNavEntryId provides entry.id,
+                            ) {
                                 BackdropCaptureHost(
                                     entryId = entry.id,
                                     isDark = isDark,
@@ -600,7 +718,7 @@ private fun MainNavHost(
                                         onBack = {},
                                         onPostClick = navigator::openPost,
                                         onAuthorClick = navigator::openAuthor,
-                                        onImageClick = { imgs, idx -> imageViewerState = ImageViewerState(imgs, idx) },
+                                        onImageClick = openImageViewer,
                                         onVideoClick = navigator::openVideo,
                                         onArticleClick = navigator::openArticle,
                                         onMentionClick = navigator::openMention,
@@ -643,7 +761,10 @@ private fun MainNavHost(
                             }
                             val animateTopInsetOnEnter = remember(entry.id) { sharedKey != null }
 
-                            CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
+                            CompositionLocalProvider(
+                                LocalNavAnimatedVisibilityScope provides this,
+                                LocalNavEntryId provides entry.id,
+                            ) {
                                 ContainerTransformPredictiveBackHost(
                                     entryId = entry.id,
                                     previousEntryId = previousEntryId,
@@ -666,13 +787,14 @@ private fun MainNavHost(
                                         isTopEntry = isTopEntry,
                                         onPostClick = navigator::openPost,
                                         onAuthorClick = navigator::openAuthor,
-                                        onImageClick = { imgs, idx -> imageViewerState = ImageViewerState(imgs, idx) },
+                                        onImageClick = openImageViewer,
                                         onVideoClick = navigator::openVideo,
                                         onArticleClick = navigator::openArticle,
                                         onMentionClick = navigator::openMention,
                                         onTopicClick = navigator::openTopic,
                                         onLinkClick = navigator::openLink,
                                         onOpenSubComments = navigator::openSubComments,
+                                        onOpenEditHistory = navigator::openEditHistory,
                                     )
                                 }
                             }
@@ -695,7 +817,10 @@ private fun MainNavHost(
                             }
                             val animateTopInsetOnEnter = remember(entry.id) { sharedKey != null }
 
-                            CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
+                            CompositionLocalProvider(
+                                LocalNavAnimatedVisibilityScope provides this,
+                                LocalNavEntryId provides entry.id,
+                            ) {
                                 ContainerTransformPredictiveBackHost(
                                     entryId = entry.id,
                                     previousEntryId = previousEntryId,
@@ -716,7 +841,7 @@ private fun MainNavHost(
                                         sharedKey = sharedKey,
                                         animateTopInsetOnEnter = animateTopInsetOnEnter,
                                         onAuthorClick = navigator::openAuthor,
-                                        onImageClick = { imgs, idx -> imageViewerState = ImageViewerState(imgs, idx) },
+                                        onImageClick = openImageViewer,
                                         onMentionClick = navigator::openMention,
                                         onTopicClick = navigator::openTopic,
                                         onLinkClick = navigator::openLink,
@@ -727,17 +852,61 @@ private fun MainNavHost(
 
                         composable<RouteProfile> { entry ->
                             val route = entry.toRoute<RouteProfile>()
+                            val initialUser = remember(entry.id) {
+                                container.getCachedUser(route.uid, route.screenName)
+                            }
                             val vm: ProfileViewModel = viewModel(
                                 key = "profile_${route.uid}_${route.screenName}",
                                 factory = ProfileViewModel.Factory(
                                     targetUid = route.uid,
                                     targetScreenName = route.screenName,
                                     repository = container.repository,
+                                    initialUser = initialUser,
                                 ),
                             )
                             val isTopEntry = backStackEntry?.id == entry.id
                             val previousEntryId = rememberPreviousEntryId(entry.id, isTopEntry, navController)
-                            CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
+                            val profileTargetKey = route.sharedAvatarKey
+                                .takeIf { it.isNotBlank() }
+                                ?.let(::profileTargetAvatarBoundsKey)
+                            val animateAvatarOnEnter = remember(entry.id) { route.sharedAvatarKey.isNotBlank() }
+                            var isHeaderAvatarVisible by remember(entry.id) { mutableStateOf(true) }
+                            val handleProfileBack = {
+                                val isPredictiveCommit = boundsRegistry?.isPredictiveBackCommit(entry.id) == true
+                                if (!isPredictiveCommit &&
+                                    isHeaderAvatarVisible &&
+                                    route.sharedAvatarKey.isNotBlank() &&
+                                    profileTargetKey != null
+                                ) {
+                                    val endRect = boundsRegistry?.getFrozenAvatarOrigin(profileTargetKey, rootWidthPx)
+                                        ?: boundsRegistry?.getAvatarBounds(route.sharedAvatarKey)
+                                    val startRect = boundsRegistry?.getAvatarBounds(profileTargetKey)
+                                        ?: computeTargetAvatarRect()
+                                    val userForBitmap = vm.uiState.value.summary?.user ?: initialUser
+                                    val bitmap = userForBitmap?.let { resolveCachedAvatarBitmap(context, it) }
+                                    if (endRect != null && bitmap != null) {
+                                        avatarFlightCounter += 1L
+                                        boundsRegistry?.setAvatarFlightHidden(route.sharedAvatarKey, profileTargetKey)
+                                        activeAvatarFlight = AvatarHeroFlight(
+                                            flightId = avatarFlightCounter,
+                                            sourceBoundsKey = route.sharedAvatarKey,
+                                            targetBoundsKey = profileTargetKey,
+                                            bitmap = bitmap,
+                                            startRect = startRect,
+                                            endRect = endRect,
+                                            isEntering = false,
+                                        )
+                                    }
+                                } else {
+                                    boundsRegistry?.activeSharedAvatarKey = null
+                                }
+                                navController.popBackStack()
+                                Unit
+                            }
+                            CompositionLocalProvider(
+                                LocalNavAnimatedVisibilityScope provides this,
+                                LocalNavEntryId provides entry.id,
+                            ) {
                                 ContainerTransformPredictiveBackHost(
                                     entryId = entry.id,
                                     previousEntryId = previousEntryId,
@@ -747,7 +916,7 @@ private fun MainNavHost(
                                     animatedVisibilityScope = this@composable,
                                     appScope = scope,
                                     boundsRegistry = boundsRegistry,
-                                    onBack = { navController.popBackStack() },
+                                    onBack = handleProfileBack,
                                 ) {
                                     ProfileScreen(
                                         viewModel = vm,
@@ -755,10 +924,10 @@ private fun MainNavHost(
                                         isDemoMode = isDemoMode,
                                         themeConfig = themeConfig,
                                         bottomBarInset = 0.dp,
-                                        onBack = { navController.popBackStack() },
+                                        onBack = handleProfileBack,
                                         onPostClick = navigator::openPost,
                                         onAuthorClick = navigator::openAuthor,
-                                        onImageClick = { imgs, idx -> imageViewerState = ImageViewerState(imgs, idx) },
+                                        onImageClick = openImageViewer,
                                         onVideoClick = navigator::openVideo,
                                         onArticleClick = navigator::openArticle,
                                         onMentionClick = navigator::openMention,
@@ -773,6 +942,10 @@ private fun MainNavHost(
                                         onClearCache = onClearCache,
                                         onSwitchAccountOrLogin = navigator::openLogin,
                                         onLogout = {},
+                                        entryId = entry.id,
+                                        sharedAvatarKey = profileTargetKey,
+                                        animateAvatarOnEnter = animateAvatarOnEnter,
+                                        onHeaderAvatarVisibleChanged = { isHeaderAvatarVisible = it },
                                     )
                                 }
                             }
@@ -782,7 +955,10 @@ private fun MainNavHost(
                             val route = entry.toRoute<RouteFriendsList>()
                             val isTopEntry = backStackEntry?.id == entry.id
                             val previousEntryId = rememberPreviousEntryId(entry.id, isTopEntry, navController)
-                            CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
+                            CompositionLocalProvider(
+                                LocalNavAnimatedVisibilityScope provides this,
+                                LocalNavEntryId provides entry.id,
+                            ) {
                                 ContainerTransformPredictiveBackHost(
                                     entryId = entry.id,
                                     previousEntryId = previousEntryId,
@@ -794,10 +970,17 @@ private fun MainNavHost(
                                     boundsRegistry = boundsRegistry,
                                     onBack = { navController.popBackStack() },
                                 ) {
+                                    val vm: FriendsListViewModel = viewModel(
+                                        key = "friends_${route.uid}_${route.fans}",
+                                        factory = FriendsListViewModel.Factory(
+                                            uid = route.uid,
+                                            fans = route.fans,
+                                            repository = container.repository,
+                                        ),
+                                    )
                                     FriendsListScreen(
-                                        uid = route.uid,
+                                        viewModel = vm,
                                         fans = route.fans,
-                                        repository = container.repository,
                                         onBack = { navController.popBackStack() },
                                         onUserClick = navigator::openAuthor,
                                     )
@@ -813,7 +996,10 @@ private fun MainNavHost(
                             )
                             val isTopEntry = backStackEntry?.id == entry.id
                             val previousEntryId = rememberPreviousEntryId(entry.id, isTopEntry, navController)
-                            CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
+                            CompositionLocalProvider(
+                                LocalNavAnimatedVisibilityScope provides this,
+                                LocalNavEntryId provides entry.id,
+                            ) {
                                 ContainerTransformPredictiveBackHost(
                                     entryId = entry.id,
                                     previousEntryId = previousEntryId,
@@ -832,7 +1018,7 @@ private fun MainNavHost(
                                         onBack = { navController.popBackStack() },
                                         onPostClick = navigator::openPost,
                                         onAuthorClick = navigator::openAuthor,
-                                        onImageClick = { imgs, idx -> imageViewerState = ImageViewerState(imgs, idx) },
+                                        onImageClick = openImageViewer,
                                         onVideoClick = navigator::openVideo,
                                         onArticleClick = navigator::openArticle,
                                         onTopicClick = navigator::openTopic,
@@ -850,7 +1036,10 @@ private fun MainNavHost(
                                 it.isNotBlank() && boundsRegistry?.activeSharedArticleKey == it
                             }
 
-                            CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
+                            CompositionLocalProvider(
+                                LocalNavAnimatedVisibilityScope provides this,
+                                LocalNavEntryId provides entry.id,
+                            ) {
                                 ContainerTransformPredictiveBackHost(
                                     entryId = entry.id,
                                     previousEntryId = previousEntryId,
@@ -867,8 +1056,48 @@ private fun MainNavHost(
                                         pageUrl = route.pageUrl,
                                         repository = container.repository,
                                         onBack = { navController.popBackStack() },
-                                        onImageClick = { imgs, idx -> imageViewerState = ImageViewerState(imgs, idx) },
+                                        onImageClick = openImageViewer,
                                         onOpenExternal = navigator::openExternalUrl,
+                                    )
+                                }
+                            }
+                        }
+
+                        composable<RouteEditHistory> { entry ->
+                            val route = entry.toRoute<RouteEditHistory>()
+                            val vm: EditHistoryViewModel = viewModel(
+                                factory = EditHistoryViewModel.Factory(
+                                    postId = route.postId,
+                                    repository = container.repository,
+                                ),
+                            )
+                            val isTopEntry = backStackEntry?.id == entry.id
+                            val previousEntryId = rememberPreviousEntryId(entry.id, isTopEntry, navController)
+                            CompositionLocalProvider(
+                                LocalNavAnimatedVisibilityScope provides this,
+                                LocalNavEntryId provides entry.id,
+                            ) {
+                                ContainerTransformPredictiveBackHost(
+                                    entryId = entry.id,
+                                    previousEntryId = previousEntryId,
+                                    isTopEntry = isTopEntry,
+                                    isDark = isDark,
+                                    sharedKey = null,
+                                    animatedVisibilityScope = this@composable,
+                                    appScope = scope,
+                                    boundsRegistry = boundsRegistry,
+                                    onBack = { navController.popBackStack() },
+                                ) {
+                                    EditHistoryScreen(
+                                        viewModel = vm,
+                                        editCountHint = route.editCount,
+                                        onBack = { navController.popBackStack() },
+                                        onImageClick = openImageViewer,
+                                        onVideoClick = navigator::openVideo,
+                                        onArticleClick = navigator::openArticle,
+                                        onMentionClick = navigator::openMention,
+                                        onTopicClick = navigator::openTopic,
+                                        onLinkClick = navigator::openLink,
                                     )
                                 }
                             }
@@ -958,12 +1187,24 @@ private fun MainNavHost(
         }
 
         if (!isInPipMode) {
+            AvatarHeroFlightOverlay(
+                flight = activeAvatarFlight,
+                rootOffsetInWindow = rootOffsetInWindow,
+                boundsRegistry = boundsRegistry,
+                onFinished = { finishedId ->
+                    if (activeAvatarFlight?.flightId == finishedId) {
+                        activeAvatarFlight = null
+                    }
+                },
+            )
             imageViewerState?.let { viewer ->
                 FullscreenImageViewer(
                     images = viewer.images,
                     initialIndex = viewer.initialIndex,
+                    boundsScope = viewer.boundsScope,
                     originBoundsProvider = { img ->
-                        boundsRegistry?.getImageBounds(imageBoundsKey(img))
+                        boundsRegistry?.getImageBounds(scopedImageBoundsKey(img, viewer.boundsScope))
+                            ?: boundsRegistry?.getImageBounds(imageBoundsKey(img))
                     },
                     onDismiss = { imageViewerState = null },
                 )

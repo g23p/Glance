@@ -1,6 +1,7 @@
 package com.weibotest.app.core.ui.components
 
 import androidx.activity.BackEventCompat
+import com.weibotest.app.core.model.WeiboImage
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -323,6 +324,22 @@ class PredictiveBackTransformTest {
     }
 
     @Test
+    fun avatarSharedBoundsKeyDistinguishesEntryOwnerAndUser() {
+        val feedPost = avatarSharedBoundsKey("entry-feed", "p_100", "u1")
+        val profilePost = avatarSharedBoundsKey("entry-profile", "p_100", "u1")
+        val otherPost = avatarSharedBoundsKey("entry-feed", "p_200", "u1")
+        val otherUser = avatarSharedBoundsKey("entry-feed", "p_100", "u2")
+
+        assertNotEquals(feedPost, profilePost)
+        assertNotEquals(feedPost, otherPost)
+        assertNotEquals(feedPost, otherUser)
+        assertTrue(feedPost.endsWith("_u1"))
+        assertTrue(profilePost.endsWith("_u1"))
+        assertTrue(otherPost.endsWith("_u1"))
+        assertTrue(otherUser.endsWith("_u2"))
+    }
+
+    @Test
     fun commentSharedBoundsKeyDistinguishesPostAndCommentIds() {
         val k1 = commentSharedBoundsKey("post1", "cmt1")
         val k2 = commentSharedBoundsKey("post1", "cmt2")
@@ -420,5 +437,115 @@ class PredictiveBackTransformTest {
 
         registry.clearExitHandOff()
         assertFalse(registry.isPredictiveBackCommit("entry-2"))
+    }
+
+    @Test
+    fun computeProfileHeaderAvatarRectHandlesLtrAndRtl() {
+        val ltr = computeProfileHeaderAvatarRect(
+            rootWidthPx = 1080f,
+            statusBarTopPx = 100f,
+            topAppBarHeightPx = 192f,
+            horizontalPaddingPx = 60f,
+            topPaddingPx = 36f,
+            avatarSizePx = 216f,
+            isRtl = false,
+        )
+        assertEquals(60f, ltr.left, 1e-4f)
+        assertEquals(328f, ltr.top, 1e-4f)
+        assertEquals(276f, ltr.right, 1e-4f)
+        assertEquals(544f, ltr.bottom, 1e-4f)
+
+        val rtl = computeProfileHeaderAvatarRect(
+            rootWidthPx = 1080f,
+            statusBarTopPx = 100f,
+            topAppBarHeightPx = 192f,
+            horizontalPaddingPx = 60f,
+            topPaddingPx = 36f,
+            avatarSizePx = 216f,
+            isRtl = true,
+        )
+        assertEquals(804f, rtl.left, 1e-4f)
+        assertEquals(328f, rtl.top, 1e-4f)
+        assertEquals(1020f, rtl.right, 1e-4f)
+        assertEquals(544f, rtl.bottom, 1e-4f)
+    }
+
+    @Test
+    fun transitionBoundsRegistryTracksPrunesAndHidesAvatarBounds() {
+        val registry = TransitionBoundsRegistry()
+        val rect1 = androidx.compose.ui.geometry.Rect(10f, 20f, 110f, 120f)
+        val rect2 = androidx.compose.ui.geometry.Rect(30f, 40f, 130f, 140f)
+        registry.registerAvatarBounds("src_1", "entry-1", rect1)
+        registry.registerAvatarBounds("src_2", "entry-2", rect2)
+
+        assertEquals(rect1, registry.getAvatarBounds("src_1"))
+        assertEquals(rect2, registry.getAvatarBounds("src_2"))
+
+        registry.pruneAvatarBounds(setOf("entry-1"))
+        assertEquals(rect1, registry.getAvatarBounds("src_1"))
+        assertEquals(null, registry.getAvatarBounds("src_2"))
+
+        registry.setAvatarFlightHidden("src_1", "profile_target_src_1")
+        assertTrue(registry.isAvatarHidden("src_1"))
+        assertTrue(registry.isAvatarHidden("profile_target_src_1"))
+        assertFalse(registry.isAvatarHidden("other"))
+
+        registry.clearAvatarFlightHidden()
+        assertFalse(registry.isAvatarHidden("src_1"))
+        assertFalse(registry.isAvatarHidden("profile_target_src_1"))
+    }
+
+    @Test
+    fun frozenAvatarOriginIgnoresScaledLiveOverwriteAndRespectsWidthChange() {
+        val registry = TransitionBoundsRegistry()
+        val restingRect = androidx.compose.ui.geometry.Rect(48f, 300f, 174f, 426f)
+        val scaledRect = androidx.compose.ui.geometry.Rect(33f, 280f, 163f, 410f)
+        registry.registerAvatarBounds("src_1", "entry-feed", restingRect)
+        registry.saveFrozenAvatarOrigin(
+            targetKey = "profile_target_src_1",
+            sourceEntryId = "entry-feed",
+            rect = restingRect,
+            rootWidthPx = 1080f,
+        )
+
+        // Simulate exitTransition scaling the departing screen to 1.03x and overwriting live bounds
+        registry.registerAvatarBounds("src_1", "entry-feed", scaledRect)
+        assertEquals(scaledRect, registry.getAvatarBounds("src_1"))
+        assertEquals(restingRect, registry.getFrozenAvatarOrigin("profile_target_src_1", 1080f))
+
+        // Width change (e.g., rotation) invalidates frozen origin
+        assertEquals(null, registry.getFrozenAvatarOrigin("profile_target_src_1", 2400f))
+
+        // Pruning removes frozen origin once source entry leaves backstack
+        registry.pruneAvatarBounds(setOf("entry-other"))
+        assertEquals(null, registry.getFrozenAvatarOrigin("profile_target_src_1", 1080f))
+    }
+
+    @Test
+    fun scopedImageBoundsKeyDisambiguatesDuplicateAndRetweetedImages() {
+        val img = WeiboImage(
+            picId = "pic_123",
+            thumbUrl = "https://example.com/thumb.jpg",
+            largeUrl = "https://example.com/large.jpg",
+            width = 800,
+            height = 600,
+        )
+        val blankImg = WeiboImage(picId = "", thumbUrl = "", largeUrl = "", width = 0, height = 0)
+
+        assertEquals("pic_123", scopedImageBoundsKey(img, ""))
+        assertEquals("", scopedImageBoundsKey(blankImg, "entry-1_rt_b_a"))
+
+        val rt1 = scopedImageBoundsKey(img, "entry-1_rt_b_a")
+        val rt2 = scopedImageBoundsKey(img, "entry-1_rt_c_a")
+        val main = scopedImageBoundsKey(img, "entry-1_m_a")
+
+        assertNotEquals(rt1, rt2)
+        assertNotEquals(rt1, main)
+        assertNotEquals(rt2, main)
+
+        val registry = TransitionBoundsRegistry()
+        registry.activeImageBoundsScope = "entry-1_rt_b_a"
+        assertEquals("entry-1_rt_b_a", registry.consumeActiveImageBoundsScope())
+        assertEquals("", registry.consumeActiveImageBoundsScope())
     }
 }
