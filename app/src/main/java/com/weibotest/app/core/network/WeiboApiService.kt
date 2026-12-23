@@ -442,20 +442,30 @@ class WeiboApiService(
         )
     }
 
-    suspend fun getUserStatuses(uid: String, page: Int = 1): List<WeiboPost> {
-        val url = "$rootUrl/ajax/statuses/mymblog".toHttpUrl().newBuilder()
+    suspend fun getUserStatuses(
+        uid: String,
+        page: Int = 1,
+        sinceId: String = "",
+    ): Pair<List<WeiboPost>, String> {
+        val builder = "$rootUrl/ajax/statuses/mymblog".toHttpUrl().newBuilder()
             .addQueryParameter("uid", uid)
             .addQueryParameter("page", page.toString())
             .addQueryParameter("feature", "0")
-            .build()
+        if (sinceId.isNotBlank() && sinceId != "0") {
+            builder.addQueryParameter("since_id", sinceId)
+        }
         val request = Request.Builder()
-            .url(url)
+            .url(builder.build())
             .header("Referer", "$rootUrl/u/$uid")
             .get()
             .build()
         val dto = executeJson<UserTimelineResponseDto>(request)
         val list = dto.data?.list.orEmpty().ifEmpty { dto.statuses }
-        return list.filterNot { it.isAd }.map { it.toDomain() }
+        val posts = list.filterNot { it.isAd }.map { it.toDomain() }
+        val nextSinceId = dto.data?.sinceId.orEmpty()
+            .takeIf { it.isNotBlank() && it != "0" }
+            .orEmpty()
+        return posts to nextSinceId
     }
 
     suspend fun getUserImageWall(uid: String, sinceId: String = "0"): Pair<List<ImageWallItem>, String> {
@@ -489,7 +499,10 @@ class WeiboApiService(
                 monthLabel = item.timelineMonth,
             )
         }
-        return items to dto.data?.sinceid.orEmpty()
+        val nextSinceId = dto.data?.sinceid.orEmpty()
+            .takeIf { it.isNotBlank() && it != "0" }
+            .orEmpty()
+        return items to nextSinceId
     }
 
     suspend fun getUserVideos(uid: String, cursor: String = ""): Pair<List<WeiboPost>, String> {
@@ -505,7 +518,10 @@ class WeiboApiService(
             .build()
         val dto = executeJson<WaterFallResponseDto>(request)
         val posts = dto.data?.list.orEmpty().filterNot { it.isAd }.map { it.toDomain() }
-        return posts to dto.data?.next_cursor.orEmpty()
+        val nextCursor = dto.data?.next_cursor.orEmpty()
+            .takeIf { it.isNotBlank() && it != "0" && it != "-1" }
+            .orEmpty()
+        return posts to nextCursor
     }
 
     suspend fun getFriendsList(uid: String, page: Int = 1, fans: Boolean): List<WeiboUser> {

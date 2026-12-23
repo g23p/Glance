@@ -390,4 +390,74 @@ class WeiboApiServiceTest {
         assertTrue(userReq.path.orEmpty().contains("page=2"))
         assertEquals(1, users.size)
     }
+
+    @Test
+    fun `getUserStatuses sends since_id and normalizes terminal cursors`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"ok":1,"data":{"list":[{"idstr":"p1","text":"first","user":{"idstr":"u1","screen_name":"A"}}],"since_id":"5208675585099111kp2","total":"120"}}""",
+                ),
+        )
+        val (page1Posts, page1Cursor) = service.getUserStatuses("u1", page = 1)
+        val req1 = server.takeRequest()
+        assertTrue(req1.path.orEmpty().contains("/ajax/statuses/mymblog"))
+        assertTrue(req1.path.orEmpty().contains("uid=u1"))
+        assertTrue(req1.path.orEmpty().contains("page=1"))
+        assertTrue(req1.path.orEmpty().contains("feature=0"))
+        assertTrue(!req1.path.orEmpty().contains("since_id="))
+        assertEquals(1, page1Posts.size)
+        assertEquals("5208675585099111kp2", page1Cursor)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"ok":1,"data":{"list":[{"idstr":"p2","text":"second","user":{"idstr":"u1","screen_name":"A"}}],"since_id":"0","total":120}}""",
+                ),
+        )
+        val (page2Posts, page2Cursor) = service.getUserStatuses("u1", page = 2, sinceId = page1Cursor)
+        val req2 = server.takeRequest()
+        assertTrue(req2.path.orEmpty().contains("page=2"))
+        assertTrue(req2.path.orEmpty().contains("since_id=5208675585099111kp2"))
+        assertEquals(1, page2Posts.size)
+        assertEquals("", page2Cursor)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"ok":1,"data":{"list":[],"since_id":""}}""",
+                ),
+        )
+        val (_, emptyCursor) = service.getUserStatuses("u1", page = 3, sinceId = "abc")
+        assertEquals("", emptyCursor)
+    }
+
+    @Test
+    fun `getUserImageWall and getUserVideos pass cursors and normalize terminal values`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":1,"data":{"list":[{"pid":"pic1","mid":"m1","url":"https://wx1.sinaimg.cn/orj360/pic1.jpg"}],"sinceid":"0"}}"""),
+        )
+        val (images, nextImgCursor) = service.getUserImageWall("u1", sinceId = "cursor123")
+        val imgReq = server.takeRequest()
+        assertTrue(imgReq.path.orEmpty().contains("sinceid=cursor123"))
+        assertTrue(!imgReq.path.orEmpty().contains("has_album=true"))
+        assertEquals(1, images.size)
+        assertEquals("", nextImgCursor)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":1,"data":{"list":[{"idstr":"v1","text":"video","user":{"idstr":"u1","screen_name":"A"}}],"next_cursor":"-1"}}"""),
+        )
+        val (videos, nextVidCursor) = service.getUserVideos("u1", cursor = "vidCursor9")
+        val vidReq = server.takeRequest()
+        assertTrue(vidReq.path.orEmpty().contains("cursor=vidCursor9"))
+        assertEquals(1, videos.size)
+        assertEquals("", nextVidCursor)
+    }
 }

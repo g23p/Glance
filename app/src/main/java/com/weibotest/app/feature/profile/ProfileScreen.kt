@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -136,6 +137,65 @@ fun ProfileScreen(
     LaunchedEffect(isHeaderAvatarVisible) {
         onHeaderAvatarVisibleChanged(isHeaderAvatarVisible)
     }
+    val shouldLoadMore by remember(listState) {
+        derivedStateOf {
+            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = listState.layoutInfo.totalItemsCount
+            total > 2 && last >= total - 4
+        }
+    }
+    LaunchedEffect(
+        shouldLoadMore,
+        state.selectedTab,
+        state.posts.size,
+        state.postsHasMore,
+        state.isLoadingPosts,
+        state.isLoadingMorePosts,
+        state.postsLoadMoreError,
+        state.images.size,
+        state.imagesHasMore,
+        state.isLoadingImages,
+        state.isLoadingMoreImages,
+        state.imagesLoadMoreError,
+        state.videoPosts.size,
+        state.videosHasMore,
+        state.isLoadingVideos,
+        state.isLoadingMoreVideos,
+        state.videosLoadMoreError,
+    ) {
+        if (!shouldLoadMore) return@LaunchedEffect
+        when (state.selectedTab) {
+            0 -> if (
+                state.posts.isNotEmpty() &&
+                state.postsHasMore &&
+                !state.isLoadingPosts &&
+                !state.isLoadingMorePosts &&
+                state.postsLoadMoreError == null
+            ) {
+                viewModel.loadMorePosts()
+            }
+
+            1 -> if (
+                state.images.isNotEmpty() &&
+                state.imagesHasMore &&
+                !state.isLoadingImages &&
+                !state.isLoadingMoreImages &&
+                state.imagesLoadMoreError == null
+            ) {
+                viewModel.loadMoreImages()
+            }
+
+            2 -> if (
+                state.videoPosts.isNotEmpty() &&
+                state.videosHasMore &&
+                !state.isLoadingVideos &&
+                !state.isLoadingMoreVideos &&
+                state.videosLoadMoreError == null
+            ) {
+                viewModel.loadMoreVideos()
+            }
+        }
+    }
     LaunchedEffect(entryId, animateAvatarOnEnter) {
         if (animateAvatarOnEnter) {
             delay(AVATAR_HERO_DURATION_MS.toLong())
@@ -185,6 +245,9 @@ fun ProfileScreen(
             else -> {
                 val summary = state.summary ?: return@Column
                 val user = summary.user
+                val allWeiboImgs = remember(state.images) {
+                    state.images.map { WeiboImage(it.pid, it.thumbUrl, it.largeUrl, 0, 0) }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -329,8 +392,26 @@ fun ProfileScreen(
                         0 -> {
                             if (state.isLoadingPosts && state.posts.isEmpty()) {
                                 item(key = "posts_loading") { LoadingBox() }
-                            } else if (!state.isLoadingPosts && state.posts.isEmpty() && state.errorMessage != null) {
+                            } else if (!state.isLoadingPosts && state.posts.isEmpty() && (state.errorMessage != null || state.postsLoadMoreError != null)) {
                                 item(key = "posts_error") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(40.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            text = state.postsLoadMoreError ?: state.errorMessage.orEmpty(),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        FilledTonalButton(onClick = viewModel::retryCurrentTab) {
+                                            Text("重试")
+                                        }
+                                    }
+                                }
+                            } else if (!state.isLoadingPosts && state.posts.isEmpty()) {
+                                item(key = "posts_empty") {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -338,7 +419,7 @@ fun ProfileScreen(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            text = state.errorMessage.orEmpty(),
+                                            text = "暂无微博",
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
@@ -357,15 +438,56 @@ fun ProfileScreen(
                                         onLinkClick = onLinkClick,
                                     )
                                 }
+                                item(key = "posts_footer") {
+                                    ProfileListFooter(
+                                        isLoadingMore = state.isLoadingMorePosts,
+                                        hasMore = state.postsHasMore,
+                                        hasItems = state.posts.isNotEmpty(),
+                                        loadMoreError = state.postsLoadMoreError,
+                                        onRetry = viewModel::loadMorePosts,
+                                    )
+                                }
                             }
                         }
 
                         1 -> {
-                            if (state.isLoadingImages) {
+                            if (state.isLoadingImages && state.images.isEmpty()) {
                                 item(key = "img_loading") { LoadingBox() }
+                            } else if (!state.isLoadingImages && state.images.isEmpty() && state.imagesLoadMoreError != null) {
+                                item(key = "img_error") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(40.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            text = state.imagesLoadMoreError.orEmpty(),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        FilledTonalButton(onClick = viewModel::retryCurrentTab) {
+                                            Text("重试")
+                                        }
+                                    }
+                                }
+                            } else if (!state.isLoadingImages && state.images.isEmpty()) {
+                                item(key = "img_empty") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(40.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "暂无相册内容",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                             } else {
                                 val rows = state.images.chunked(3)
-                                items(rows) { rowItems ->
+                                itemsIndexed(rows, key = { rowIdx, _ -> "img_row_$rowIdx" }) { rowIdx, rowItems ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -373,10 +495,7 @@ fun ProfileScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         rowItems.forEachIndexed { idx, img ->
-                                            val allWeiboImgs = state.images.map {
-                                                WeiboImage(it.pid, it.thumbUrl, it.largeUrl, 0, 0)
-                                            }
-                                            val globalIdx = state.images.indexOf(img).coerceAtLeast(idx)
+                                            val globalIdx = rowIdx * 3 + idx
                                             WeiboNetworkImage(
                                                 url = img.thumbUrl,
                                                 contentDescription = null,
@@ -392,13 +511,40 @@ fun ProfileScreen(
                                         }
                                     }
                                 }
+                                item(key = "images_footer") {
+                                    ProfileListFooter(
+                                        isLoadingMore = state.isLoadingMoreImages,
+                                        hasMore = state.imagesHasMore,
+                                        hasItems = state.images.isNotEmpty(),
+                                        loadMoreError = state.imagesLoadMoreError,
+                                        onRetry = viewModel::loadMoreImages,
+                                    )
+                                }
                             }
                         }
 
                         2 -> {
-                            if (state.isLoadingVideos) {
+                            if (state.isLoadingVideos && state.videoPosts.isEmpty()) {
                                 item(key = "vid_loading") { LoadingBox() }
-                            } else if (state.videoPosts.isEmpty()) {
+                            } else if (!state.isLoadingVideos && state.videoPosts.isEmpty() && state.videosLoadMoreError != null) {
+                                item(key = "vid_error") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(40.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            text = state.videosLoadMoreError.orEmpty(),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        FilledTonalButton(onClick = viewModel::retryCurrentTab) {
+                                            Text("重试")
+                                        }
+                                    }
+                                }
+                            } else if (!state.isLoadingVideos && state.videoPosts.isEmpty()) {
                                 item(key = "vid_empty") {
                                     Box(
                                         modifier = Modifier
@@ -424,6 +570,15 @@ fun ProfileScreen(
                                         onMentionClick = onMentionClick,
                                         onTopicClick = onTopicClick,
                                         onLinkClick = onLinkClick,
+                                    )
+                                }
+                                item(key = "videos_footer") {
+                                    ProfileListFooter(
+                                        isLoadingMore = state.isLoadingMoreVideos,
+                                        hasMore = state.videosHasMore,
+                                        hasItems = state.videoPosts.isNotEmpty(),
+                                        loadMoreError = state.videosLoadMoreError,
+                                        onRetry = viewModel::loadMoreVideos,
                                     )
                                 }
                             }
@@ -497,6 +652,59 @@ private fun LoadingBox() {
         contentAlignment = Alignment.Center,
     ) {
         CircularProgressIndicator()
+    }
+}
+
+@Composable
+private fun ProfileListFooter(
+    isLoadingMore: Boolean,
+    hasMore: Boolean,
+    hasItems: Boolean,
+    loadMoreError: String?,
+    onRetry: () -> Unit,
+) {
+    when {
+        isLoadingMore -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    strokeWidth = 2.5.dp,
+                )
+            }
+        }
+
+        loadMoreError != null -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                TextButton(onClick = onRetry) {
+                    Text("加载失败，点击重试")
+                }
+            }
+        }
+
+        !hasMore && hasItems -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "没有更多了",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 

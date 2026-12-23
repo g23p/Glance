@@ -178,9 +178,16 @@ class WeiboRepository(
         return summary
     }
 
-    suspend fun getUserStatuses(uid: String, page: Int = 1): List<WeiboPost> {
-        if (isDemo) return DemoWeiboData.demoPosts.filter { it.author.id == uid }.ifEmpty { DemoWeiboData.demoPosts }
-        return apiService.getUserStatuses(uid, page)
+    suspend fun getUserStatuses(
+        uid: String,
+        page: Int = 1,
+        sinceId: String = "",
+    ): Pair<List<WeiboPost>, String> {
+        if (isDemo) {
+            if (page > 1) return emptyList<WeiboPost>() to ""
+            return DemoWeiboData.demoPosts.filter { it.author.id == uid }.ifEmpty { DemoWeiboData.demoPosts } to ""
+        }
+        return apiService.getUserStatuses(uid, page, sinceId)
     }
 
     suspend fun getUserImageWall(uid: String, sinceId: String = "0"): Pair<List<ImageWallItem>, String> {

@@ -780,6 +780,7 @@ data class UserTimelineDataDto(
     @SerialName("since_id")
     @Serializable(with = FlexibleStringSerializer::class)
     val sinceId: String = "",
+    @Serializable(with = FlexibleIntSerializer::class)
     val total: Int = 0,
 )
 
