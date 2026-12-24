@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.view.LayoutInflater
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.BackEventCompat
@@ -14,6 +15,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -44,10 +46,13 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Hd
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
@@ -109,10 +114,22 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 import coil3.BitmapImage
 import coil3.Extras
 import coil3.SingletonImageLoader
@@ -124,7 +141,9 @@ import coil3.request.crossfade
 import coil3.size.Precision
 import coil3.size.Size
 import coil3.toBitmap
+import com.weibotest.app.R
 import com.weibotest.app.core.data.MediaSaver
+import com.weibotest.app.core.model.DtoMappers
 import com.weibotest.app.core.model.MediaKind
 import com.weibotest.app.core.model.WeiboImage
 import kotlinx.coroutines.CancellationException
@@ -132,6 +151,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -403,6 +423,7 @@ fun FullscreenImageViewer(
     val originalRequestedPages = remember(images) { mutableStateMapOf<Int, Boolean>() }
     val originalLoadedPages = remember(images) { mutableStateMapOf<Int, Boolean>() }
     var isDismissing by remember { mutableStateOf(false) }
+    var isLiveMuted by remember { mutableStateOf(false) }
     var saveSheetPage by remember { mutableStateOf<Int?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     var lastViewportW by remember { mutableFloatStateOf(0f) }
@@ -637,6 +658,10 @@ fun FullscreenImageViewer(
                 ZoomableImagePage(
                     image = img,
                     isActivePage = pagerState.currentPage == page,
+                    isViewerSettled = flightPhase == HeroFlightPhase.SETTLED && !isDismissing,
+                    overlayAlpha = topBarAlpha,
+                    isLiveMuted = isLiveMuted,
+                    onToggleLiveMuted = { isLiveMuted = !isLiveMuted },
                     isOriginalRequested = originalRequestedPages[page] == true,
                     onOriginalLoaded = { originalLoadedPages[page] = true },
                     pageState = pageState,
@@ -883,8 +908,11 @@ fun FullscreenImageViewer(
                                     val res = MediaSaver.saveVideoToGallery(
                                         context = context,
                                         okHttpClient = client,
-                                        url = sheetTarget.liveVideoUrl,
+                                        url = DtoMappers.normalizeLivePhotoVideoUrl(sheetTarget.liveVideoUrl),
                                         preferredName = "${sheetTarget.picId}_live",
+                                        onRefreshUrl = {
+                                            DtoMappers.buildLivePhotoPlayProxyUrl(sheetTarget.liveVideoUrl).orEmpty()
+                                        },
                                     )
                                     isSaving = false
                                     val toastMsg = res.getOrElse { err ->
@@ -941,10 +969,193 @@ private fun computePanBounds(
     }
 }
 
+private class LivePhotoPlayerState(
+    val exoPlayer: ExoPlayer,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    hasRenderedFirstFrame: Boolean,
+    liveFailed: Boolean,
+    private val onReplay: () -> Unit,
+    private val onPause: () -> Unit,
+    private val onRetry: () -> Unit,
+) {
+    var isPlaying by mutableStateOf(isPlaying)
+    var isBuffering by mutableStateOf(isBuffering)
+    var hasRenderedFirstFrame by mutableStateOf(hasRenderedFirstFrame)
+    var liveFailed by mutableStateOf(liveFailed)
+
+    fun replay() = onReplay()
+    fun pause() = onPause()
+    fun retry() = onRetry()
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun rememberLivePhotoPlayerState(
+    picId: String,
+    initialLiveUrl: String,
+    isViewerSettled: Boolean,
+    isZoomed: Boolean,
+    isLiveMuted: Boolean,
+): LivePhotoPlayerState {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mediaClient = LocalMediaOkHttpClient.current
+
+    var activeLiveUrl by remember(picId, initialLiveUrl) { mutableStateOf(initialLiveUrl) }
+    var retriedWithProxy by remember(picId, initialLiveUrl) { mutableStateOf(false) }
+    var hasAutoPlayed by remember(picId, initialLiveUrl) { mutableStateOf(false) }
+    var hasPrepared by remember(picId, initialLiveUrl) { mutableStateOf(false) }
+
+    val exoPlayer = remember(context, mediaClient, picId, initialLiveUrl) {
+        val httpClient = mediaClient ?: OkHttpClient()
+        val dataSourceFactory = OkHttpDataSource.Factory(httpClient)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
+    }
+
+    val state = remember(exoPlayer, picId, initialLiveUrl) {
+        lateinit var holder: LivePhotoPlayerState
+        holder = LivePhotoPlayerState(
+            exoPlayer = exoPlayer,
+            isPlaying = false,
+            isBuffering = false,
+            hasRenderedFirstFrame = false,
+            liveFailed = false,
+            onReplay = {
+                holder.liveFailed = false
+                if (!hasPrepared || exoPlayer.playbackState == Player.STATE_IDLE) {
+                    holder.hasRenderedFirstFrame = false
+                    holder.isBuffering = true
+                    hasPrepared = true
+                    exoPlayer.setMediaItem(MediaItem.fromUri(activeLiveUrl))
+                    exoPlayer.prepare()
+                } else {
+                    holder.isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING
+                    exoPlayer.seekTo(0L)
+                }
+                exoPlayer.playWhenReady = true
+                exoPlayer.play()
+            },
+            onPause = {
+                exoPlayer.playWhenReady = false
+                exoPlayer.pause()
+                holder.isPlaying = false
+                holder.isBuffering = false
+            },
+            onRetry = {
+                holder.liveFailed = false
+                holder.hasRenderedFirstFrame = false
+                holder.isBuffering = true
+                hasPrepared = true
+                exoPlayer.setMediaItem(MediaItem.fromUri(activeLiveUrl))
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+                exoPlayer.play()
+            },
+        )
+        holder
+    }
+
+    LaunchedEffect(exoPlayer, isLiveMuted) {
+        exoPlayer.volume = if (isLiveMuted) 0f else 1f
+    }
+
+    DisposableEffect(exoPlayer, picId, initialLiveUrl) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                state.hasRenderedFirstFrame = true
+                state.isBuffering = false
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> state.isBuffering = exoPlayer.playWhenReady
+                    Player.STATE_READY -> state.isBuffering = false
+                    Player.STATE_ENDED -> {
+                        state.isPlaying = false
+                        state.isBuffering = false
+                    }
+                    else -> Unit
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                state.isPlaying = playing
+                if (playing) {
+                    state.isBuffering = false
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val proxy = if (!retriedWithProxy) {
+                    DtoMappers.buildLivePhotoPlayProxyUrl(activeLiveUrl)
+                } else {
+                    null
+                }
+                if (proxy != null && proxy != activeLiveUrl) {
+                    retriedWithProxy = true
+                    activeLiveUrl = proxy
+                    state.liveFailed = false
+                    state.hasRenderedFirstFrame = false
+                    state.isBuffering = true
+                    hasPrepared = true
+                    exoPlayer.setMediaItem(MediaItem.fromUri(proxy))
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                } else {
+                    state.liveFailed = true
+                    state.isPlaying = false
+                    state.isBuffering = false
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                state.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(isViewerSettled, isZoomed, exoPlayer, picId, initialLiveUrl) {
+        if (!isViewerSettled || isZoomed) {
+            state.pause()
+        } else if (!hasAutoPlayed) {
+            hasAutoPlayed = true
+            state.liveFailed = false
+            state.hasRenderedFirstFrame = false
+            state.isBuffering = true
+            hasPrepared = true
+            exoPlayer.setMediaItem(MediaItem.fromUri(activeLiveUrl))
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        }
+    }
+
+    return state
+}
+
 @Composable
 private fun ZoomableImagePage(
     image: WeiboImage,
     isActivePage: Boolean,
+    isViewerSettled: Boolean,
+    overlayAlpha: Float,
+    isLiveMuted: Boolean,
+    onToggleLiveMuted: () -> Unit,
     isOriginalRequested: Boolean,
     onOriginalLoaded: () -> Unit,
     pageState: ImagePageTransformState,
@@ -977,6 +1188,48 @@ private fun ZoomableImagePage(
             flingJob = null
         }
     }
+
+    val initialLiveUrl = remember(image.picId, image.liveVideoUrl, image.kind) {
+        if (image.kind == MediaKind.LIVE_PHOTO) {
+            DtoMappers.normalizeLivePhotoVideoUrl(image.liveVideoUrl)
+        } else {
+            ""
+        }
+    }
+    val hasLivePhotoVideo = initialLiveUrl.isNotBlank() && !initialLiveUrl.startsWith("demo://")
+    val isZoomed = scaleAnim.value > 1.05f
+    var playRequestedAfterUnzoom by remember(image.picId) { mutableStateOf(false) }
+
+    val liveState = if (hasLivePhotoVideo && isActivePage) {
+        rememberLivePhotoPlayerState(
+            picId = image.picId,
+            initialLiveUrl = initialLiveUrl,
+            isViewerSettled = isViewerSettled,
+            isZoomed = isZoomed,
+            isLiveMuted = isLiveMuted,
+        )
+    } else {
+        null
+    }
+
+    LaunchedEffect(isZoomed, playRequestedAfterUnzoom, liveState) {
+        if (!isZoomed && playRequestedAfterUnzoom && liveState != null) {
+            playRequestedAfterUnzoom = false
+            liveState.replay()
+        }
+    }
+
+    val showLiveVideoLayer = liveState != null &&
+        liveState.isPlaying &&
+        liveState.hasRenderedFirstFrame &&
+        isViewerSettled &&
+        !isZoomed &&
+        !liveState.liveFailed
+    val liveSurfaceAlpha by animateFloatAsState(
+        targetValue = if (showLiveVideoLayer) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "live_photo_alpha",
+    )
 
     BoxWithConstraints(
         modifier = Modifier
@@ -1557,6 +1810,174 @@ private fun ZoomableImagePage(
                         },
                         modifier = imageModifier,
                     )
+                }
+            }
+
+            if (liveState != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false) as PlayerView).apply {
+                            player = liveState.exoPlayer
+                            useController = false
+                            controllerAutoShow = false
+                            setShutterBackgroundColor(AndroidColor.TRANSPARENT)
+                            setBackgroundColor(AndroidColor.TRANSPARENT)
+                            setKeepContentOnPlayerReset(false)
+                            isClickable = false
+                            isLongClickable = false
+                            isFocusable = false
+                            setOnTouchListener { _, _ -> false }
+                        }
+                    },
+                    update = { playerView ->
+                        if (playerView.player !== liveState.exoPlayer) {
+                            playerView.player = liveState.exoPlayer
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = liveSurfaceAlpha
+                            transformOrigin = TransformOrigin.Center
+                            scaleX = scaleAnim.value
+                            scaleY = scaleAnim.value
+                            translationX = offsetXAnim.value
+                            translationY = offsetYAnim.value
+                        },
+                )
+            }
+        }
+
+        if (liveState != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, bottom = 24.dp)
+                    .graphicsLayer { alpha = overlayAlpha },
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.56f),
+                    shape = RoundedCornerShape(20.dp),
+                    onClick = {
+                        when {
+                            liveState.liveFailed -> liveState.retry()
+                            liveState.isPlaying -> liveState.pause()
+                            liveState.isBuffering -> Unit
+                            isZoomed -> {
+                                flingJob?.cancel()
+                                flingJob = null
+                                zoomAnimJob?.cancel()
+                                playRequestedAfterUnzoom = true
+                                zoomAnimJob = scope.launch {
+                                    offsetYAnim.updateBounds(lowerBound = null, upperBound = null)
+                                    coroutineScope {
+                                        launch {
+                                            scaleAnim.animateTo(
+                                                1f,
+                                                tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                            )
+                                        }
+                                        launch {
+                                            offsetXAnim.animateTo(
+                                                0f,
+                                                tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                            )
+                                        }
+                                        launch {
+                                            offsetYAnim.animateTo(
+                                                0f,
+                                                tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            else -> liveState.replay()
+                        }
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when {
+                            liveState.isBuffering -> {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "实况加载中",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White,
+                                )
+                            }
+                            liveState.liveFailed -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "实况重试",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White,
+                                )
+                            }
+                            liveState.isPlaying -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.Pause,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "实况播放中",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White,
+                                )
+                            }
+                            else -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "播放实况",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    color = Color.Black.copy(alpha = 0.56f),
+                    shape = CircleShape,
+                    onClick = onToggleLiveMuted,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isLiveMuted) {
+                                Icons.AutoMirrored.Rounded.VolumeOff
+                            } else {
+                                Icons.AutoMirrored.Rounded.VolumeUp
+                            },
+                            contentDescription = if (isLiveMuted) "取消静音" else "静音",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }

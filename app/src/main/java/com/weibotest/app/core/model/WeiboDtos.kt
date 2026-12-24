@@ -265,7 +265,17 @@ data class UserDto(
 data class PicInfoDto(
     @SerialName("pic_id") val picId: String = "",
     val type: String = "pic",
+    @Serializable(with = FlexibleStringSerializer::class)
     val video: String = "",
+    @SerialName("videoSrc")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val videoSrc: String = "",
+    @SerialName("video_src")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val videoSrcSnake: String = "",
+    @SerialName("video_hd")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val videoHd: String = "",
     val thumbnail: PicVariantDto? = null,
     val bmiddle: PicVariantDto? = null,
     val large: PicVariantDto? = null,

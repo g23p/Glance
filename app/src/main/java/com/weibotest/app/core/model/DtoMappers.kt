@@ -3,7 +3,9 @@ package com.weibotest.app.core.model
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.net.URI
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -246,9 +248,14 @@ object DtoMappers {
             .takeIf { it.isNotBlank() && it != resolvedLargeUrl }
             .orEmpty()
 
-        val kind = when (info.type.lowercase(Locale.US)) {
-            "gif" -> MediaKind.GIF
-            "livephoto" -> MediaKind.LIVE_PHOTO
+        val rawLiveVideo = listOf(info.video, info.videoSrc, info.videoSrcSnake, info.videoHd)
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+        val lowerType = info.type.lowercase(Locale.US)
+        val kind = when {
+            lowerType == "gif" -> MediaKind.GIF
+            lowerType == "livephoto" || lowerType == "live_photo" ||
+                rawLiveVideo.contains("livephoto", ignoreCase = true) -> MediaKind.LIVE_PHOTO
             else -> MediaKind.IMAGE
         }
         return WeiboImage(
@@ -258,10 +265,41 @@ object DtoMappers {
             width = (large?.width ?: thumb?.width ?: 0),
             height = (large?.height ?: thumb?.height ?: 0),
             kind = kind,
-            liveVideoUrl = sanitizeHttpsUrl(info.video),
+            liveVideoUrl = if (kind == MediaKind.LIVE_PHOTO) {
+                normalizeLivePhotoVideoUrl(rawLiveVideo)
+            } else {
+                sanitizeHttpsUrl(rawLiveVideo)
+            },
             previewUrl = resolvedPreviewUrl,
         )
     }
+
+    fun normalizeLivePhotoVideoUrl(rawUrl: String): String {
+        val url = sanitizeHttpsUrl(rawUrl)
+        if (url.isBlank()) return ""
+        val host = extractHostLower(url)
+        val isLivePhotoHost = host.startsWith("livephoto") && host.endsWith(".sinaimg.cn")
+        if (!isLivePhotoHost) return url
+        val query = url.substringAfter('?', "").lowercase(Locale.US)
+        val hasSignature = query.contains("ssig=") || query.contains("expires=")
+        return if (hasSignature) {
+            url
+        } else {
+            "https://video.weibo.com/media/play?livephoto=${URLEncoder.encode(url, "UTF-8")}"
+        }
+    }
+
+    fun buildLivePhotoPlayProxyUrl(rawUrl: String): String? {
+        val url = sanitizeHttpsUrl(rawUrl)
+        if (url.isBlank()) return null
+        val host = extractHostLower(url)
+        if (!(host.startsWith("livephoto") && host.endsWith(".sinaimg.cn"))) return null
+        val baseUrl = url.substringBefore('?')
+        return "https://video.weibo.com/media/play?livephoto=${URLEncoder.encode(baseUrl, "UTF-8")}"
+    }
+
+    private fun extractHostLower(url: String): String =
+        runCatching { URI(url).host?.lowercase(Locale.US).orEmpty() }.getOrDefault("")
 
     private fun isMixVideoItem(item: MixMediaItemDto): Boolean {
         if (item.type.equals("video", ignoreCase = true)) return true

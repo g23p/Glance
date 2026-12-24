@@ -136,10 +136,17 @@ object MediaSaver {
                     ?.trim()
                     ?.lowercase(Locale.US)
                     .orEmpty()
-                val mimeType = if (rawMime.startsWith("video/")) rawMime else "video/mp4"
+                val finalPathLower = resp.request.url.encodedPath.lowercase(Locale.US)
+                val targetPathLower = targetUrl.substringBefore('?').lowercase(Locale.US)
+                val isMov = finalPathLower.endsWith(".mov") || targetPathLower.endsWith(".mov")
+                val mimeType = when {
+                    rawMime.startsWith("video/") -> rawMime
+                    isMov -> "video/quicktime"
+                    else -> "video/mp4"
+                }
                 val ext = when {
                     mimeType.contains("webm") -> "webm"
-                    mimeType.contains("quicktime") -> "mov"
+                    mimeType.contains("quicktime") || isMov -> "mov"
                     else -> "mp4"
                 }
                 val safeStem = sanitizeStem(preferredName).ifBlank { "video" }

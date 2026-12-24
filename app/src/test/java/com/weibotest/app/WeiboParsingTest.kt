@@ -1051,4 +1051,55 @@ class WeiboParsingTest {
         assertEquals("https://t.cn/AXQnckej", vote.pageUrl)
         assertTrue(vote.options.isEmpty())
     }
+
+    @Test
+    fun `normalizeLivePhotoVideoUrl and buildLivePhotoPlayProxyUrl wrap unsigned sinaimg mov urls`() {
+        val rawMov = "https://livephoto.us.sinaimg.cn/002GMWJ6gx08Dn951Vvq0f0f0100KAMu0k01.mov"
+        val expectedWrapped =
+            "https://video.weibo.com/media/play?livephoto=https%3A%2F%2Flivephoto.us.sinaimg.cn%2F002GMWJ6gx08Dn951Vvq0f0f0100KAMu0k01.mov"
+        assertEquals(expectedWrapped, DtoMappers.normalizeLivePhotoVideoUrl(rawMov))
+        assertEquals(expectedWrapped, DtoMappers.normalizeLivePhotoVideoUrl(expectedWrapped))
+
+        val signedMov = "$rawMov?Expires=1798107353&ssig=QM8AXDy%2F54&KID=unistore,video"
+        assertEquals(signedMov, DtoMappers.normalizeLivePhotoVideoUrl(signedMov))
+        assertEquals(expectedWrapped, DtoMappers.buildLivePhotoPlayProxyUrl(signedMov))
+        assertEquals(null, DtoMappers.buildLivePhotoPlayProxyUrl("https://video.weibo.com/live.mp4"))
+    }
+
+    @Test
+    fun `pic_infos maps livephoto video and mobile videoSrc fields to normalized play urls`() {
+        val rawMov = "https://livephoto.us.sinaimg.cn/002GMWJ6gx08Dn951Vvq0f0f0100KAMu0k01.mov"
+        val expectedWrapped =
+            "https://video.weibo.com/media/play?livephoto=https%3A%2F%2Flivephoto.us.sinaimg.cn%2F002GMWJ6gx08Dn951Vvq0f0f0100KAMu0k01.mov"
+        val rawJson = """
+            {
+              "idstr": "5379419812141648",
+              "text": "实况测试",
+              "user": { "idstr": "7960845788", "screen_name": "测试用户" },
+              "pic_ids": ["lp1", "lp2"],
+              "pic_infos": {
+                "lp1": {
+                  "pic_id": "lp1",
+                  "type": "livephoto",
+                  "video": "$rawMov",
+                  "bmiddle": { "url": "https://wx3.sinaimg.cn/orj360/lp1.jpg", "width": 360, "height": 479 },
+                  "largest": { "url": "https://wx3.sinaimg.cn/mw2000/lp1.jpg", "width": 2048, "height": 2730 }
+                },
+                "lp2": {
+                  "pic_id": "lp2",
+                  "type": "pic",
+                  "videoSrc": "$expectedWrapped",
+                  "bmiddle": { "url": "https://wx3.sinaimg.cn/orj360/lp2.jpg", "width": 360, "height": 479 },
+                  "largest": { "url": "https://wx3.sinaimg.cn/mw2000/lp2.jpg", "width": 2048, "height": 2730 }
+                }
+              }
+            }
+        """.trimIndent()
+        val images = WeiboJson.decodeFromString<StatusDto>(rawJson).toDomain().images
+        assertEquals(2, images.size)
+        assertEquals(MediaKind.LIVE_PHOTO, images[0].kind)
+        assertEquals(expectedWrapped, images[0].liveVideoUrl)
+        assertEquals(MediaKind.LIVE_PHOTO, images[1].kind)
+        assertEquals(expectedWrapped, images[1].liveVideoUrl)
+    }
 }

@@ -65,6 +65,7 @@ import coil3.gif.repeatCount
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.weibotest.app.core.data.MediaSaver
+import com.weibotest.app.core.model.DtoMappers
 import com.weibotest.app.core.model.MediaKind
 import com.weibotest.app.core.model.WeiboImage
 import com.weibotest.app.core.model.WeiboVideo
@@ -484,8 +485,11 @@ fun MediaSaveSheetHost(
                                     val res = MediaSaver.saveVideoToGallery(
                                         context = context,
                                         okHttpClient = mediaClient,
-                                        url = image.liveVideoUrl,
+                                        url = DtoMappers.normalizeLivePhotoVideoUrl(image.liveVideoUrl),
                                         preferredName = "${image.picId}_live",
+                                        onRefreshUrl = {
+                                            DtoMappers.buildLivePhotoPlayProxyUrl(image.liveVideoUrl).orEmpty()
+                                        },
                                     )
                                     val toastMsg = res.getOrElse { err ->
                                         "保存失败：${err.message ?: "请稍后重试"}"
