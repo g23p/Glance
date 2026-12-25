@@ -945,28 +945,82 @@ private enum class ViewerDragLock {
     HORIZONTAL_PAGER,
 }
 
-private data class PanBounds(
+internal data class PanBounds(
     val maxX: Float,
     val minY: Float,
     val maxY: Float,
 )
 
-private fun computePanBounds(
+private fun computeFittedContentSize(
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    naturalWidthPx: Float,
+    naturalHeightPx: Float,
+): Pair<Float, Float> {
+    if (viewportWidthPx > 0f && viewportHeightPx > 0f && naturalWidthPx > 0f && naturalHeightPx > 0f) {
+        val mediaAspect = naturalWidthPx / naturalHeightPx
+        val viewportAspect = viewportWidthPx / viewportHeightPx
+        return if (mediaAspect >= viewportAspect) {
+            viewportWidthPx to (viewportWidthPx / mediaAspect)
+        } else {
+            (viewportHeightPx * mediaAspect) to viewportHeightPx
+        }
+    }
+    return viewportWidthPx to viewportHeightPx
+}
+
+internal fun computePanBounds(
     scale: Float,
     isLongImage: Boolean,
     viewportWidthPx: Float,
     viewportHeightPx: Float,
     fittedHeightPx: Float,
+    naturalWidthPx: Float = 0f,
+    naturalHeightPx: Float = 0f,
 ): PanBounds {
     return if (isLongImage) {
         val maxX = ((viewportWidthPx * scale - viewportWidthPx) / 2f).coerceAtLeast(0f)
         val minY = (viewportHeightPx - fittedHeightPx * scale).coerceAtMost(0f)
         PanBounds(maxX = maxX, minY = minY, maxY = 0f)
     } else {
-        val maxX = ((viewportWidthPx * (scale - 1f)) / 2f).coerceAtLeast(0f)
-        val maxY = ((viewportHeightPx * (scale - 1f)) / 2f).coerceAtLeast(0f)
+        val (baseW, baseH) = computeFittedContentSize(
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx,
+            naturalWidthPx = naturalWidthPx,
+            naturalHeightPx = naturalHeightPx,
+        )
+        val maxX = ((baseW * scale - viewportWidthPx) / 2f).coerceAtLeast(0f)
+        val maxY = ((baseH * scale - viewportHeightPx) / 2f).coerceAtLeast(0f)
         PanBounds(maxX = maxX, minY = -maxY, maxY = maxY)
     }
+}
+
+internal fun computeMaxZoomScale(
+    isLongImage: Boolean,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    naturalWidthPx: Float,
+    naturalHeightPx: Float,
+): Float {
+    if (isLongImage ||
+        viewportWidthPx <= 0f ||
+        viewportHeightPx <= 0f ||
+        naturalWidthPx <= 0f ||
+        naturalHeightPx <= 0f
+    ) {
+        return 4f
+    }
+    val (baseW, baseH) = computeFittedContentSize(
+        viewportWidthPx = viewportWidthPx,
+        viewportHeightPx = viewportHeightPx,
+        naturalWidthPx = naturalWidthPx,
+        naturalHeightPx = naturalHeightPx,
+    )
+    val fillScale = maxOf(
+        viewportWidthPx / baseW.coerceAtLeast(1f),
+        viewportHeightPx / baseH.coerceAtLeast(1f),
+    )
+    return maxOf(4f, (fillScale * 1.35f).coerceAtMost(8f))
 }
 
 private class LivePhotoPlayerState(
@@ -1251,6 +1305,8 @@ private fun ZoomableImagePage(
         val latestViewportW by rememberUpdatedState(viewportWidthPx)
         val latestViewportH by rememberUpdatedState(viewportHeightPx)
         val latestFittedH by rememberUpdatedState(fittedHeightPx)
+        val latestNaturalW by rememberUpdatedState(naturalWidth)
+        val latestNaturalH by rememberUpdatedState(naturalHeight)
         val latestTapExit by rememberUpdatedState(onTapExit)
         val latestLongPress by rememberUpdatedState(onLongPress)
         val latestDismissDelta by rememberUpdatedState(onDragDismissDelta)
@@ -1422,6 +1478,8 @@ private fun ZoomableImagePage(
                                 viewportWidthPx = vw,
                                 viewportHeightPx = vh,
                                 fittedHeightPx = fh,
+                                naturalWidthPx = latestNaturalW,
+                                naturalHeightPx = latestNaturalH,
                             )
 
                             val targetX: Float
@@ -1510,12 +1568,20 @@ private fun ZoomableImagePage(
                                 val pan = event.calculatePan()
                                 val centroid = event.calculateCentroid(useCurrent = true)
                                 val curScale = scaleAnim.value
-                                val nextScale = (curScale * zoom).coerceIn(0.78f, 4.6f)
-
                                 val vw = latestViewportW
                                 val vh = latestViewportH
                                 val fh = latestFittedH
                                 val longImg = latestIsLong
+                                val natW = latestNaturalW
+                                val natH = latestNaturalH
+                                val maxSettleScale = computeMaxZoomScale(
+                                    isLongImage = longImg,
+                                    viewportWidthPx = vw,
+                                    viewportHeightPx = vh,
+                                    naturalWidthPx = natW,
+                                    naturalHeightPx = natH,
+                                )
+                                val nextScale = (curScale * zoom).coerceIn(0.78f, maxSettleScale * 1.15f)
                                 val pivotX = vw / 2f
                                 val pivotY = if (longImg) 0f else vh / 2f
 
@@ -1542,16 +1608,11 @@ private fun ZoomableImagePage(
                                     viewportWidthPx = vw,
                                     viewportHeightPx = vh,
                                     fittedHeightPx = fh,
+                                    naturalWidthPx = natW,
+                                    naturalHeightPx = natH,
                                 )
-                                val allowSlack = if (nextScale < 1f) 0f else 0f
-                                val nextX = rawNextX.coerceIn(-bounds.maxX - allowSlack, bounds.maxX + allowSlack)
-                                val nextY = if (longImg) {
-                                    rawNextY.coerceIn(bounds.minY, bounds.maxY)
-                                } else if (nextScale <= 1.02f) {
-                                    rawNextY
-                                } else {
-                                    rawNextY.coerceIn(bounds.minY, bounds.maxY)
-                                }
+                                val nextX = rawNextX.coerceIn(-bounds.maxX, bounds.maxX)
+                                val nextY = rawNextY.coerceIn(bounds.minY, bounds.maxY)
 
                                 scope.launch {
                                     scaleAnim.snapTo(nextScale)
@@ -1569,6 +1630,8 @@ private fun ZoomableImagePage(
                                         viewportWidthPx = latestViewportW,
                                         viewportHeightPx = latestViewportH,
                                         fittedHeightPx = latestFittedH,
+                                        naturalWidthPx = latestNaturalW,
+                                        naturalHeightPx = latestNaturalH,
                                     )
                                     val curX = offsetXAnim.value
                                     val atHorizontalEdge = (curX <= -bounds.maxX + 1f && pan.x < 0f) ||
@@ -1597,6 +1660,8 @@ private fun ZoomableImagePage(
                                     viewportWidthPx = latestViewportW,
                                     viewportHeightPx = latestViewportH,
                                     fittedHeightPx = latestFittedH,
+                                    naturalWidthPx = latestNaturalW,
+                                    naturalHeightPx = latestNaturalH,
                                 )
 
                                 if (dragLock == ViewerDragLock.NONE) {
@@ -1649,13 +1714,22 @@ private fun ZoomableImagePage(
                         } while (event.changes.any { it.pressed })
 
                         if (wasPinching) {
-                            val clampedScale = scaleAnim.value.coerceIn(1f, 4f)
+                            val maxSettleScale = computeMaxZoomScale(
+                                isLongImage = latestIsLong,
+                                viewportWidthPx = latestViewportW,
+                                viewportHeightPx = latestViewportH,
+                                naturalWidthPx = latestNaturalW,
+                                naturalHeightPx = latestNaturalH,
+                            )
+                            val clampedScale = scaleAnim.value.coerceIn(1f, maxSettleScale)
                             val bounds = computePanBounds(
                                 scale = clampedScale,
                                 isLongImage = latestIsLong,
                                 viewportWidthPx = latestViewportW,
                                 viewportHeightPx = latestViewportH,
                                 fittedHeightPx = latestFittedH,
+                                naturalWidthPx = latestNaturalW,
+                                naturalHeightPx = latestNaturalH,
                             )
                             val targetX = offsetXAnim.value.coerceIn(-bounds.maxX, bounds.maxX)
                             val targetY = if (!latestIsLong && clampedScale <= 1.02f) {
@@ -1685,6 +1759,8 @@ private fun ZoomableImagePage(
                                         viewportWidthPx = latestViewportW,
                                         viewportHeightPx = latestViewportH,
                                         fittedHeightPx = latestFittedH,
+                                        naturalWidthPx = latestNaturalW,
+                                        naturalHeightPx = latestNaturalH,
                                     )
                                     val velocityY = velocityTracker.calculateVelocity().y
                                     if (abs(velocityY) > 60f) {
