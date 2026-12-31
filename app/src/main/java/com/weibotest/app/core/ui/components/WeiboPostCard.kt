@@ -239,9 +239,15 @@ fun WeiboPostCard(
     val sharedModifier = if (isActiveSharedCard) {
         val exitHandOffMod = rememberExitBackHandOffModifier(postSharedKey, boundsRegistry)
         with(sharedScope!!) {
+            val sharedContentState = rememberSharedContentState(key = postSharedKey)
+            RegisterSourceSharedContentState(
+                sharedKey = postSharedKey,
+                sharedContentState = sharedContentState,
+                boundsRegistry = boundsRegistry,
+            )
             Modifier
                 .sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = postSharedKey),
+                    sharedContentState = sharedContentState,
                     animatedVisibilityScope = animScope!!,
                     enter = SharedContainerEnterTransition,
                     exit = SharedContainerExitTransition,
@@ -562,9 +568,15 @@ private fun RetweetedPostBox(
     val sharedModifier = if (isActiveRetweetShared) {
         val exitHandOffMod = rememberExitBackHandOffModifier(retweetSharedKey, boundsRegistry)
         with(sharedScope!!) {
+            val sharedContentState = rememberSharedContentState(key = retweetSharedKey)
+            RegisterSourceSharedContentState(
+                sharedKey = retweetSharedKey,
+                sharedContentState = sharedContentState,
+                boundsRegistry = boundsRegistry,
+            )
             Modifier
                 .sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = retweetSharedKey),
+                    sharedContentState = sharedContentState,
                     animatedVisibilityScope = animScope!!,
                     enter = SharedContainerEnterTransition,
                     exit = SharedContainerExitTransition,
@@ -1234,9 +1246,15 @@ private fun ArticlePreviewCard(
     val sharedModifier = if (isActiveSharedArticle) {
         val exitHandOffMod = rememberExitBackHandOffModifier(sharedKey, boundsRegistry)
         with(sharedScope!!) {
+            val sharedContentState = rememberSharedContentState(key = sharedKey)
+            RegisterSourceSharedContentState(
+                sharedKey = sharedKey,
+                sharedContentState = sharedContentState,
+                boundsRegistry = boundsRegistry,
+            )
             Modifier
                 .sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = sharedKey),
+                    sharedContentState = sharedContentState,
                     animatedVisibilityScope = animScope!!,
                     enter = SharedContainerEnterTransition,
                     exit = SharedContainerExitTransition,

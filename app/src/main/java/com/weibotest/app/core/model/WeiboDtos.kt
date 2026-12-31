@@ -811,15 +811,23 @@ data class ImageWallResponseDto(
 @Serializable
 data class ImageWallDataDto(
     val list: List<ImageWallItemDto> = emptyList(),
+    @SerialName("since_id")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val sinceId: String = "",
     @Serializable(with = FlexibleStringSerializer::class)
     val sinceid: String = "",
 )
 
 @Serializable
 data class ImageWallItemDto(
+    @Serializable(with = FlexibleStringSerializer::class)
     val pid: String = "",
+    @Serializable(with = FlexibleStringSerializer::class)
     val mid: String = "",
-    @SerialName("timeline_month") val timelineMonth: String = "",
+    @SerialName("timeline_month")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val timelineMonth: String = "",
+    @Serializable(with = FlexibleStringSerializer::class)
     val url: String = "",
 )
 
@@ -834,6 +842,9 @@ data class WaterFallDataDto(
     val list: List<StatusDto> = emptyList(),
     @Serializable(with = FlexibleStringSerializer::class)
     val next_cursor: String = "",
+    @SerialName("since_id")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val sinceId: String = "",
 )
 
 @Serializable

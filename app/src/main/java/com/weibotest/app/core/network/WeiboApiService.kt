@@ -499,8 +499,9 @@ class WeiboApiService(
                 monthLabel = item.timelineMonth,
             )
         }
-        val nextSinceId = dto.data?.sinceid.orEmpty()
-            .takeIf { it.isNotBlank() && it != "0" }
+        val rawCursor = dto.data?.sinceId.orEmpty().ifBlank { dto.data?.sinceid.orEmpty() }
+        val nextSinceId = rawCursor
+            .takeIf { it.isNotBlank() && it != "0" && it != "-1" }
             .orEmpty()
         return items to nextSinceId
     }
@@ -518,7 +519,8 @@ class WeiboApiService(
             .build()
         val dto = executeJson<WaterFallResponseDto>(request)
         val posts = dto.data?.list.orEmpty().filterNot { it.isAd }.map { it.toDomain() }
-        val nextCursor = dto.data?.next_cursor.orEmpty()
+        val rawCursor = dto.data?.next_cursor.orEmpty().ifBlank { dto.data?.sinceId.orEmpty() }
+        val nextCursor = rawCursor
             .takeIf { it.isNotBlank() && it != "0" && it != "-1" }
             .orEmpty()
         return posts to nextCursor

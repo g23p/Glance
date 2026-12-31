@@ -548,4 +548,99 @@ class PredictiveBackTransformTest {
         assertEquals("entry-1_rt_b_a", registry.consumeActiveImageBoundsScope())
         assertEquals("", registry.consumeActiveImageBoundsScope())
     }
+
+    @Test
+    fun backdropCaptureWithoutAwaitSharedKeyConsumesImmediatelyOnce() {
+        val registry = TransitionBoundsRegistry()
+        registry.requestBackdropCapture(entryId = "entry-feed")
+
+        assertTrue(registry.consumePendingCapture("entry-feed"))
+        assertFalse(registry.consumePendingCapture("entry-feed"))
+    }
+
+    @Test
+    fun backdropCaptureWithAwaitSharedKeyWaitsForSourceMatchFound() {
+        val registry = TransitionBoundsRegistry()
+        val postKey = "post_container_l_m_100_100"
+        val commentKey = "comment_container_100_200"
+        val articleKey = "article_container_l_m_100_300"
+
+        // Post card: waits while unregistered and while isMatchFound == false
+        var postMatched = false
+        val postToken = Any()
+        registry.activeSharedPostKey = postKey
+        registry.requestBackdropCapture(entryId = "entry-feed", awaitSharedKey = postKey)
+        assertFalse(registry.consumePendingCapture("entry-feed"))
+        registry.registerSourceSharedMatchProvider(postKey, postToken) { postMatched }
+        assertFalse(registry.consumePendingCapture("entry-feed"))
+        postMatched = true
+        assertTrue(registry.consumePendingCapture("entry-feed"))
+        assertFalse(registry.consumePendingCapture("entry-feed"))
+
+        // Comment row: waits until matched
+        var commentMatched = false
+        val commentToken = Any()
+        registry.activeSharedPostKey = null
+        registry.activeSharedCommentKey = commentKey
+        registry.registerSourceSharedMatchProvider(commentKey, commentToken) { commentMatched }
+        registry.requestBackdropCapture(entryId = "entry-detail", awaitSharedKey = commentKey)
+        assertFalse(registry.consumePendingCapture("entry-detail"))
+        commentMatched = true
+        assertTrue(registry.consumePendingCapture("entry-detail"))
+        assertFalse(registry.consumePendingCapture("entry-detail"))
+
+        // Article card: waits until matched
+        var articleMatched = false
+        val articleToken = Any()
+        registry.activeSharedCommentKey = null
+        registry.activeSharedArticleKey = articleKey
+        registry.registerSourceSharedMatchProvider(articleKey, articleToken) { articleMatched }
+        registry.requestBackdropCapture(entryId = "entry-feed", awaitSharedKey = articleKey)
+        assertFalse(registry.consumePendingCapture("entry-feed"))
+        articleMatched = true
+        assertTrue(registry.consumePendingCapture("entry-feed"))
+        assertFalse(registry.consumePendingCapture("entry-feed"))
+    }
+
+    @Test
+    fun backdropCaptureWithAwaitSharedKeyFallsBackWhenNoScopeOrKeyCleared() {
+        val registry = TransitionBoundsRegistry()
+        val postKey = "post_container_l_m_100_100"
+        registry.activeSharedPostKey = postKey
+        registry.requestBackdropCapture(entryId = "entry-feed", awaitSharedKey = postKey)
+
+        // No SharedTransitionScope available -> consumes immediately
+        assertTrue(registry.consumePendingCapture("entry-feed", hasSharedScope = false))
+        assertFalse(registry.consumePendingCapture("entry-feed", hasSharedScope = false))
+
+        // Shared key cleared/aborted -> consumes immediately instead of hanging
+        registry.requestBackdropCapture(entryId = "entry-feed", awaitSharedKey = postKey)
+        assertFalse(registry.consumePendingCapture("entry-feed", hasSharedScope = true))
+        registry.activeSharedPostKey = null
+        assertTrue(registry.consumePendingCapture("entry-feed", hasSharedScope = true))
+        assertFalse(registry.consumePendingCapture("entry-feed", hasSharedScope = true))
+    }
+
+    @Test
+    fun unregisterSourceSharedMatchProviderIgnoresStaleToken() {
+        val registry = TransitionBoundsRegistry()
+        val postKey = "post_container_l_m_100_100"
+        val oldToken = Any()
+        val newToken = Any()
+
+        registry.activeSharedPostKey = postKey
+        registry.registerSourceSharedMatchProvider(postKey, oldToken) { false }
+        registry.registerSourceSharedMatchProvider(postKey, newToken) { false }
+
+        // Stale unregister must NOT remove the newer token's provider
+        registry.unregisterSourceSharedMatchProvider(postKey, oldToken)
+        registry.requestBackdropCapture(entryId = "entry-feed", awaitSharedKey = postKey)
+        assertFalse(registry.consumePendingCapture("entry-feed"))
+
+        // Matching token removes it; without provider it stays pending until cleared or replaced
+        registry.unregisterSourceSharedMatchProvider(postKey, newToken)
+        assertFalse(registry.consumePendingCapture("entry-feed"))
+        registry.registerSourceSharedMatchProvider(postKey, Any()) { true }
+        assertTrue(registry.consumePendingCapture("entry-feed"))
+    }
 }

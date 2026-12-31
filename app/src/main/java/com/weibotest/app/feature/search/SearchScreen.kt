@@ -46,7 +46,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +69,9 @@ import com.weibotest.app.core.ui.components.LocalTransitionBoundsRegistry
 import com.weibotest.app.core.ui.components.WeiboAvatar
 import com.weibotest.app.core.ui.components.WeiboPostCard
 import com.weibotest.app.core.ui.components.avatarSharedBoundsKey
+
+internal fun shouldConsumeSearchScrollReset(currentSeq: Int, handledSeq: Int): Boolean =
+    currentSeq != handledSeq
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,13 +94,17 @@ fun SearchScreen(
     val statusListState = rememberLazyListState()
     val userListState = rememberLazyListState()
 
-    LaunchedEffect(state.submittedQuery, state.onlyFollowing, state.onlyOriginal) {
-        if (state.submittedQuery.isNotBlank()) {
+    var handledStatusScrollResetSeq by rememberSaveable { mutableIntStateOf(state.statusScrollResetSeq) }
+    LaunchedEffect(state.statusScrollResetSeq) {
+        if (shouldConsumeSearchScrollReset(state.statusScrollResetSeq, handledStatusScrollResetSeq)) {
+            handledStatusScrollResetSeq = state.statusScrollResetSeq
             statusListState.scrollToItem(0)
         }
     }
-    LaunchedEffect(state.submittedQuery) {
-        if (state.submittedQuery.isNotBlank()) {
+    var handledUserScrollResetSeq by rememberSaveable { mutableIntStateOf(state.userScrollResetSeq) }
+    LaunchedEffect(state.userScrollResetSeq) {
+        if (shouldConsumeSearchScrollReset(state.userScrollResetSeq, handledUserScrollResetSeq)) {
+            handledUserScrollResetSeq = state.userScrollResetSeq
             userListState.scrollToItem(0)
         }
     }

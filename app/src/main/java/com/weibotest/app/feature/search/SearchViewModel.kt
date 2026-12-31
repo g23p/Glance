@@ -37,6 +37,8 @@ data class SearchUiState(
     val isLoadingMoreUsers: Boolean = false,
     val hasMoreUsers: Boolean = false,
     val userLoadMoreError: String? = null,
+    val statusScrollResetSeq: Int = 0,
+    val userScrollResetSeq: Int = 0,
     val isSearching: Boolean = false,
     val errorMessage: String? = null,
 )
@@ -122,6 +124,8 @@ class SearchViewModel(
                 isLoadingMoreUsers = false,
                 hasMoreUsers = false,
                 userLoadMoreError = null,
+                statusScrollResetSeq = it.statusScrollResetSeq + 1,
+                userScrollResetSeq = it.userScrollResetSeq + 1,
                 suggestedQueries = emptyList(),
                 suggestedUsers = emptyList(),
                 isSearching = false,
@@ -144,6 +148,8 @@ class SearchViewModel(
         val activeTab = prev.selectedTab
         val onlyFollowing = prev.onlyFollowing
         val onlyOriginal = prev.onlyOriginal
+        val resetStatusScroll = activeTab == 0 || isNewQuery
+        val resetUserScroll = activeTab == 1 || isNewQuery
         _uiState.update {
             it.copy(
                 query = q,
@@ -156,11 +162,13 @@ class SearchViewModel(
                 isLoadingMoreStatuses = false,
                 hasMoreStatuses = if (activeTab == 0 || isNewQuery) false else it.hasMoreStatuses,
                 statusLoadMoreError = if (activeTab == 0 || isNewQuery) null else it.statusLoadMoreError,
+                statusScrollResetSeq = if (resetStatusScroll) it.statusScrollResetSeq + 1 else it.statusScrollResetSeq,
                 userResults = if (isNewQuery) emptyList() else it.userResults,
                 userPage = if (activeTab == 1 || isNewQuery) 1 else it.userPage,
                 isLoadingMoreUsers = false,
                 hasMoreUsers = if (activeTab == 1 || isNewQuery) false else it.hasMoreUsers,
                 userLoadMoreError = if (activeTab == 1 || isNewQuery) null else it.userLoadMoreError,
+                userScrollResetSeq = if (resetUserScroll) it.userScrollResetSeq + 1 else it.userScrollResetSeq,
             )
         }
         searchJob = viewModelScope.launch {

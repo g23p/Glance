@@ -96,6 +96,7 @@ import com.weibotest.app.core.ui.components.LocalTransitionBoundsRegistry
 import com.weibotest.app.core.ui.components.MEDIA_GRID_TILE_TARGET_PX
 import com.weibotest.app.core.ui.components.MediaGrid
 import com.weibotest.app.core.ui.components.PostContainerBoundsTransform
+import com.weibotest.app.core.ui.components.RegisterSourceSharedContentState
 import com.weibotest.app.core.ui.components.SharedContainerEnterTransition
 import com.weibotest.app.core.ui.components.SharedContainerExitTransition
 import com.weibotest.app.core.ui.components.StatusBarGradientFade
@@ -565,9 +566,15 @@ internal fun CommentItemRow(
     val sharedModifier = if (isActiveSharedComment) {
         val exitHandOffMod = rememberExitBackHandOffModifier(sharedBoundsKey!!, boundsRegistry)
         with(sharedScope!!) {
+            val sharedContentState = rememberSharedContentState(key = sharedBoundsKey)
+            RegisterSourceSharedContentState(
+                sharedKey = sharedBoundsKey,
+                sharedContentState = sharedContentState,
+                boundsRegistry = boundsRegistry,
+            )
             Modifier
                 .sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = sharedBoundsKey),
+                    sharedContentState = sharedContentState,
                     animatedVisibilityScope = animScope!!,
                     enter = SharedContainerEnterTransition,
                     exit = SharedContainerExitTransition,

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,6 +47,7 @@ import kotlinx.coroutines.launch
 private val EmphasizedDecelerateEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 private val DetailContainerCorner = RoundedCornerShape(16.dp)
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun BackdropCaptureHost(
     entryId: String,
@@ -56,13 +58,20 @@ fun BackdropCaptureHost(
     content: @Composable () -> Unit,
 ) {
     val graphicsContext = LocalGraphicsContext.current
+    val sharedScope = LocalSharedTransitionScope.current
     val surfaceColor = MaterialTheme.colorScheme.surface
     Box(
         modifier = modifier
             .fillMaxSize()
             .drawWithContent {
                 val trigger = boundsRegistry?.captureTrigger ?: 0
-                if (trigger >= 0 && boundsRegistry != null && boundsRegistry.consumePendingCapture(entryId)) {
+                if (trigger >= 0 &&
+                    boundsRegistry != null &&
+                    boundsRegistry.consumePendingCapture(
+                        entryId = entryId,
+                        hasSharedScope = sharedScope != null,
+                    )
+                ) {
                     val intSize = IntSize(
                         width = size.width.roundToInt().coerceAtLeast(1),
                         height = size.height.roundToInt().coerceAtLeast(1),
@@ -87,6 +96,21 @@ fun BackdropCaptureHost(
             },
     ) {
         content()
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun RegisterSourceSharedContentState(
+    sharedKey: String,
+    sharedContentState: SharedTransitionScope.SharedContentState,
+    boundsRegistry: TransitionBoundsRegistry?,
+) {
+    DisposableEffect(boundsRegistry, sharedKey, sharedContentState) {
+        boundsRegistry?.registerSourceSharedContentState(sharedKey, sharedContentState)
+        onDispose {
+            boundsRegistry?.unregisterSourceSharedContentState(sharedKey, sharedContentState)
+        }
     }
 }
 
@@ -268,8 +292,8 @@ fun ContainerTransformPredictiveBackHost(
     ) {
         if (!isCommittingBack && backProgress.value > 0.001f) {
             val version = boundsRegistry?.backdropVersion ?: 0
-            val backdrop = if (version >= 0) {
-                boundsRegistry?.getBackdrop(previousEntryId, hostSize, isDark)
+            val snapshot = if (version >= 0) {
+                boundsRegistry?.getBackdropSnapshot(previousEntryId, hostSize, isDark)
             } else {
                 null
             }
@@ -278,27 +302,17 @@ fun ContainerTransformPredictiveBackHost(
             val targetAlpha = if (isSharedContainer) 0.84f else SHARED_AXIS_Z_UNDERLYING_ALPHA
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawRect(surfaceColor)
-                if (backdrop != null) {
+                if (snapshot != null) {
                     val dstSize = IntSize(
                         width = size.width.roundToInt().coerceAtLeast(1),
                         height = size.height.roundToInt().coerceAtLeast(1),
                     )
                     scale(scaleX = targetScale, scaleY = targetScale, pivot = center) {
-                        when (backdrop) {
-                            is ResolvedBackdrop.Bitmap -> {
-                                drawImage(
-                                    image = backdrop.snapshot.bitmap,
-                                    dstSize = dstSize,
-                                    alpha = targetAlpha,
-                                )
-                            }
-                            is ResolvedBackdrop.LiveLayer -> {
-                                if (!backdrop.layer.isReleased) {
-                                    backdrop.layer.alpha = targetAlpha
-                                    drawLayer(backdrop.layer)
-                                }
-                            }
-                        }
+                        drawImage(
+                            image = snapshot.bitmap,
+                            dstSize = dstSize,
+                            alpha = targetAlpha,
+                        )
                     }
                 } else {
                     drawRect(scrimColor)

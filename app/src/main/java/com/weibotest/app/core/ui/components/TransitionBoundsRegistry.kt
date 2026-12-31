@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -27,8 +28,6 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.unit.IntSize
 import com.weibotest.app.core.model.WeiboImage
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 data class BackdropSnapshot(
@@ -36,19 +35,6 @@ data class BackdropSnapshot(
     val size: IntSize,
     val isDark: Boolean,
 )
-
-private data class PendingBackdropLayer(
-    val layer: GraphicsLayer,
-    val size: IntSize,
-    val isDark: Boolean,
-    val graphicsContext: GraphicsContext,
-    val job: Job,
-)
-
-sealed interface ResolvedBackdrop {
-    data class Bitmap(val snapshot: BackdropSnapshot) : ResolvedBackdrop
-    data class LiveLayer(val layer: GraphicsLayer, val size: IntSize) : ResolvedBackdrop
-}
 
 data class PredictiveBackHandOff(
     val sharedKey: String,
@@ -68,6 +54,11 @@ data class ExitTopInsetHandOff(
 private data class AvatarBoundsEntry(
     val entryId: String,
     val rect: Rect,
+)
+
+private data class SourceSharedMatchEntry(
+    val token: Any,
+    val isMatchFound: () -> Boolean,
 )
 
 private data class FrozenAvatarOrigin(
@@ -97,8 +88,9 @@ class TransitionBoundsRegistry {
     private val avatarBounds = HashMap<String, AvatarBoundsEntry>()
     private val frozenAvatarOrigins = HashMap<String, FrozenAvatarOrigin>()
     private val backdropSnapshots = HashMap<String, BackdropSnapshot>()
-    private val pendingBackdropLayers = HashMap<String, PendingBackdropLayer>()
+    private val sourceSharedMatchEntries = mutableStateMapOf<String, SourceSharedMatchEntry>()
     private var pendingCaptureEntryId: String? = null
+    private var pendingCaptureAwaitSharedKey: String? = null
     private var committedPredictiveBackEntryId: String? = null
 
     var hiddenImageKey by mutableStateOf<String?>(null)
@@ -206,19 +198,93 @@ class TransitionBoundsRegistry {
     fun isAvatarHidden(key: String?): Boolean =
         !key.isNullOrBlank() && (key == hiddenAvatarSourceKey || key == hiddenAvatarTargetKey)
 
-    fun requestBackdropCapture(entryId: String?) {
+    @OptIn(ExperimentalSharedTransitionApi::class)
+    fun registerSourceSharedContentState(
+        sharedKey: String,
+        state: SharedTransitionScope.SharedContentState,
+    ) {
+        registerSourceSharedMatchProvider(
+            sharedKey = sharedKey,
+            token = state,
+            isMatchFound = { state.isMatchFound },
+        )
+    }
+
+    @OptIn(ExperimentalSharedTransitionApi::class)
+    fun unregisterSourceSharedContentState(
+        sharedKey: String,
+        state: SharedTransitionScope.SharedContentState,
+    ) {
+        unregisterSourceSharedMatchProvider(sharedKey = sharedKey, token = state)
+    }
+
+    internal fun registerSourceSharedMatchProvider(
+        sharedKey: String,
+        token: Any,
+        isMatchFound: () -> Boolean,
+    ) {
+        if (sharedKey.isNotBlank()) {
+            sourceSharedMatchEntries[sharedKey] = SourceSharedMatchEntry(
+                token = token,
+                isMatchFound = isMatchFound,
+            )
+        }
+    }
+
+    internal fun unregisterSourceSharedMatchProvider(
+        sharedKey: String,
+        token: Any,
+    ) {
+        if (sourceSharedMatchEntries[sharedKey]?.token === token) {
+            sourceSharedMatchEntries.remove(sharedKey)
+        }
+    }
+
+    private fun isSharedKeyCurrentlyActive(sharedKey: String): Boolean =
+        activeSharedPostKey == sharedKey ||
+            activeSharedArticleKey == sharedKey ||
+            activeSharedCommentKey == sharedKey
+
+    fun requestBackdropCapture(entryId: String?, awaitSharedKey: String? = null) {
         if (!entryId.isNullOrBlank()) {
+            backdropSnapshots.remove(entryId)
             pendingCaptureEntryId = entryId
+            pendingCaptureAwaitSharedKey = awaitSharedKey?.takeIf { it.isNotBlank() }
             captureTrigger++
         }
     }
 
-    fun consumePendingCapture(entryId: String): Boolean {
-        if (pendingCaptureEntryId == entryId) {
-            pendingCaptureEntryId = null
-            return true
+    fun isPendingCaptureReady(entryId: String, hasSharedScope: Boolean = true): Boolean {
+        if (pendingCaptureEntryId != entryId) return false
+        val awaitKey = pendingCaptureAwaitSharedKey ?: return true
+        if (!hasSharedScope) return true
+        if (!isSharedKeyCurrentlyActive(awaitKey)) return true
+        val entry = sourceSharedMatchEntries[awaitKey] ?: return false
+        return entry.isMatchFound()
+    }
+
+    fun consumePendingCapture(entryId: String, hasSharedScope: Boolean = true): Boolean {
+        if (!isPendingCaptureReady(entryId = entryId, hasSharedScope = hasSharedScope)) {
+            return false
         }
-        return false
+        pendingCaptureEntryId = null
+        pendingCaptureAwaitSharedKey = null
+        return true
+    }
+
+    fun saveBackdropSnapshot(
+        entryId: String,
+        bitmap: ImageBitmap,
+        size: IntSize,
+        isDark: Boolean,
+    ) {
+        if (entryId.isBlank()) return
+        backdropSnapshots[entryId] = BackdropSnapshot(
+            bitmap = bitmap,
+            size = size,
+            isDark = isDark,
+        )
+        backdropVersion++
     }
 
     fun convertAndSaveBackdrop(
@@ -229,57 +295,25 @@ class TransitionBoundsRegistry {
         graphicsContext: GraphicsContext,
         scope: CoroutineScope,
     ) {
-        pendingBackdropLayers.remove(entryId)?.let { old ->
-            old.job.cancel()
-            if (!old.layer.isReleased) {
-                old.graphicsContext.releaseGraphicsLayer(old.layer)
-            }
-        }
-        val job = scope.launch {
+        scope.launch {
             try {
-                // Defer GPU->CPU readback past the container-transform expansion so frame 0-22 stay jank-free.
-                delay(CONTAINER_TRANSFORM_DURATION_MS + 40L)
                 if (!layer.isReleased) {
                     val bitmap = layer.toImageBitmap()
-                    backdropSnapshots[entryId] = BackdropSnapshot(
+                    saveBackdropSnapshot(
+                        entryId = entryId,
                         bitmap = bitmap,
                         size = size,
                         isDark = isDark,
                     )
-                    backdropVersion++
                 }
             } catch (_: Throwable) {
                 // Keep fallback scrim safe if hardware capture fails or coroutine cancels
             } finally {
-                if (pendingBackdropLayers[entryId]?.layer === layer) {
-                    pendingBackdropLayers.remove(entryId)
-                }
                 if (!layer.isReleased) {
                     graphicsContext.releaseGraphicsLayer(layer)
                 }
             }
         }
-        pendingBackdropLayers[entryId] = PendingBackdropLayer(
-            layer = layer,
-            size = size,
-            isDark = isDark,
-            graphicsContext = graphicsContext,
-            job = job,
-        )
-    }
-
-    fun getBackdrop(entryId: String?, currentSize: IntSize, isDark: Boolean): ResolvedBackdrop? {
-        val snapshot = getBackdropSnapshot(entryId, currentSize, isDark)
-        if (snapshot != null) return ResolvedBackdrop.Bitmap(snapshot)
-        if (entryId == null) return null
-        val pending = pendingBackdropLayers[entryId] ?: return null
-        if (pending.isDark != isDark || pending.layer.isReleased) return null
-        if (currentSize != IntSize.Zero) {
-            val sameOrientation = (pending.size.width >= pending.size.height) ==
-                (currentSize.width >= currentSize.height)
-            if (!sameOrientation) return null
-        }
-        return ResolvedBackdrop.LiveLayer(pending.layer, pending.size)
     }
 
     fun getBackdropSnapshot(entryId: String?, currentSize: IntSize, isDark: Boolean): BackdropSnapshot? {
@@ -302,29 +336,10 @@ class TransitionBoundsRegistry {
                 iterator.remove()
             }
         }
-        val pendingIterator = pendingBackdropLayers.entries.iterator()
-        while (pendingIterator.hasNext()) {
-            val (id, pending) = pendingIterator.next()
-            if (id !in activeEntryIds) {
-                pendingIterator.remove()
-                pending.job.cancel()
-                if (!pending.layer.isReleased) {
-                    pending.graphicsContext.releaseGraphicsLayer(pending.layer)
-                }
-            }
-        }
     }
 
     fun clearAllBackdrops() {
         backdropSnapshots.clear()
-        val pendingList = pendingBackdropLayers.values.toList()
-        pendingBackdropLayers.clear()
-        for (pending in pendingList) {
-            pending.job.cancel()
-            if (!pending.layer.isReleased) {
-                pending.graphicsContext.releaseGraphicsLayer(pending.layer)
-            }
-        }
     }
 
     fun startExitHandOff(

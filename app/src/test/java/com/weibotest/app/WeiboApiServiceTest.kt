@@ -437,17 +437,39 @@ class WeiboApiServiceTest {
 
     @Test
     fun `getUserImageWall and getUserVideos pass cursors and normalize terminal values`() = runTest {
+        val realCursor = "4983950777909567_4983152500801576|1034:4982881450393669_20231228_-1"
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setBody("""{"ok":1,"data":{"list":[{"pid":"pic1","mid":"m1","url":"https://wx1.sinaimg.cn/orj360/pic1.jpg"}],"sinceid":"0"}}"""),
+                .setBody("""{"ok":1,"data":{"list":[{"pid":"pic1","mid":12345,"timeline_month":"01"}],"since_id":"$realCursor"}}"""),
         )
-        val (images, nextImgCursor) = service.getUserImageWall("u1", sinceId = "cursor123")
-        val imgReq = server.takeRequest()
-        assertTrue(imgReq.path.orEmpty().contains("sinceid=cursor123"))
-        assertTrue(!imgReq.path.orEmpty().contains("has_album=true"))
-        assertEquals(1, images.size)
-        assertEquals("", nextImgCursor)
+        val (page1Images, page1Cursor) = service.getUserImageWall("u1", sinceId = "0")
+        val page1Req = server.takeRequest()
+        assertTrue(page1Req.path.orEmpty().contains("sinceid=0"))
+        assertTrue(page1Req.path.orEmpty().contains("has_album=true"))
+        assertEquals(1, page1Images.size)
+        assertEquals(realCursor, page1Cursor)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":1,"data":{"list":[{"pid":"pic2","mid":"m2","url":"https://wx1.sinaimg.cn/orj360/pic2.jpg"}],"since_id":0}}"""),
+        )
+        val (page2Images, page2Cursor) = service.getUserImageWall("u1", sinceId = page1Cursor)
+        val page2Req = server.takeRequest()
+        assertTrue(page2Req.path.orEmpty().contains("sinceid="))
+        assertTrue(!page2Req.path.orEmpty().contains("has_album=true"))
+        assertEquals(1, page2Images.size)
+        assertEquals("", page2Cursor)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":1,"data":{"list":[{"pid":"pic3","mid":"m3"}],"sinceid":"legacy_cursor"}}"""),
+        )
+        val (_, legacyCursor) = service.getUserImageWall("u1", sinceId = "prev")
+        server.takeRequest()
+        assertEquals("legacy_cursor", legacyCursor)
 
         server.enqueue(
             MockResponse()

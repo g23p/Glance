@@ -1,18 +1,26 @@
 package com.weibotest.app.navigation
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.IntSize
 import androidx.navigation.NavHostController
 import com.weibotest.app.AppContainer
 import com.weibotest.app.core.data.ThemeMode
@@ -46,13 +54,57 @@ class AppNavigationActions(
 ) {
     private var resolvingShortUrl = false
 
+    private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findHostActivity()
+        else -> null
+    }
+
+    private fun captureBackdropForCurrentEntry(awaitSharedKey: String? = null) {
+        val entryId = navController.currentBackStackEntry?.id ?: return
+        val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
+        val effectiveAwaitSharedKey = awaitSharedKey?.takeIf { it.isNotBlank() && animatorsEnabled }
+        boundsRegistry?.requestBackdropCapture(
+            entryId = entryId,
+            awaitSharedKey = effectiveAwaitSharedKey,
+        )
+        if (!animatorsEnabled) {
+            val window = context.findHostActivity()?.window ?: return
+            val decorView = window.decorView
+            val w = decorView.width
+            val h = decorView.height
+            if (w <= 0 || h <= 0) return
+            val isDark = isDarkProvider()
+            runCatching {
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                PixelCopy.request(
+                    window,
+                    bitmap,
+                    { result ->
+                        if (result == PixelCopy.SUCCESS) {
+                            boundsRegistry?.saveBackdropSnapshot(
+                                entryId = entryId,
+                                bitmap = bitmap.asImageBitmap(),
+                                size = IntSize(w, h),
+                                isDark = isDark,
+                            )
+                        } else {
+                            bitmap.recycle()
+                        }
+                    },
+                    Handler(Looper.getMainLooper()),
+                )
+            }
+        }
+    }
+
     fun openPost(post: WeiboPost) {
         container.putCachedPost(post)
         boundsRegistry?.activeSharedAvatarKey = null
         val sharedKey = boundsRegistry?.activeSharedPostKey
             ?.takeIf { it.isNotBlank() && it.endsWith("_${post.id}") }
             .orEmpty()
-        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        captureBackdropForCurrentEntry(awaitSharedKey = sharedKey)
         navController.navigate(RouteDetail(postId = post.id, sharedKey = sharedKey))
     }
 
@@ -62,7 +114,7 @@ class AppNavigationActions(
         boundsRegistry?.activeSharedArticleKey = null
         boundsRegistry?.activeSharedCommentKey = null
         boundsRegistry?.activeSharedAvatarKey = null
-        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        captureBackdropForCurrentEntry()
         navController.navigate(RouteDetail(postId = idOrMblogid, sharedKey = ""))
     }
 
@@ -73,7 +125,7 @@ class AppNavigationActions(
         boundsRegistry?.activeSharedArticleKey = null
         boundsRegistry?.activeSharedAvatarKey = null
         boundsRegistry?.activeSharedCommentKey = sharedKey.takeIf { it.isNotBlank() }
-        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        captureBackdropForCurrentEntry(awaitSharedKey = sharedKey)
         navController.navigate(
             RouteSubComments(
                 rootCommentId = rootComment.id,
@@ -94,7 +146,7 @@ class AppNavigationActions(
         } else {
             onStartAvatarEnterFlight(sharedAvatarKey, user)
         }
-        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        captureBackdropForCurrentEntry()
         navController.navigate(
             RouteProfile(
                 uid = user.id,
@@ -107,7 +159,7 @@ class AppNavigationActions(
     fun openMention(name: String) {
         if (name.isBlank()) return
         boundsRegistry?.activeSharedAvatarKey = null
-        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        captureBackdropForCurrentEntry()
         navController.navigate(RouteProfile(uid = "", screenName = name))
     }
 
@@ -115,7 +167,7 @@ class AppNavigationActions(
         val normalized = topic.trim()
         if (normalized.isBlank()) return
         boundsRegistry?.activeSharedAvatarKey = null
-        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        captureBackdropForCurrentEntry()
         navController.navigate(RouteTopicSearch(query = "#$normalized#"))
     }
 
@@ -123,7 +175,7 @@ class AppNavigationActions(
         if (article.articleId.isBlank()) return
         boundsRegistry?.activeSharedAvatarKey = null
         val sharedKey = boundsRegistry?.activeSharedArticleKey.orEmpty()
-        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        captureBackdropForCurrentEntry(awaitSharedKey = sharedKey)
         navController.navigate(
             RouteArticle(
                 articleId = article.articleId,
@@ -140,7 +192,7 @@ class AppNavigationActions(
     fun openFriends(uid: String, fans: Boolean) {
         if (uid.isBlank()) return
         boundsRegistry?.activeSharedAvatarKey = null
-        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        captureBackdropForCurrentEntry()
         navController.navigate(RouteFriendsList(uid = uid, fans = fans))
     }
 
@@ -150,7 +202,7 @@ class AppNavigationActions(
         boundsRegistry?.activeSharedArticleKey = null
         boundsRegistry?.activeSharedCommentKey = null
         boundsRegistry?.activeSharedAvatarKey = null
-        boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+        captureBackdropForCurrentEntry()
         navController.navigate(RouteEditHistory(postId = post.id, editCount = post.editCount))
     }
 
@@ -190,7 +242,7 @@ class AppNavigationActions(
                 boundsRegistry?.activeSharedArticleKey = null
                 boundsRegistry?.activeSharedCommentKey = null
                 boundsRegistry?.activeSharedAvatarKey = null
-                boundsRegistry?.requestBackdropCapture(navController.currentBackStackEntry?.id)
+                captureBackdropForCurrentEntry()
                 navController.navigate(
                     RouteArticle(
                         articleId = target.articleId,
